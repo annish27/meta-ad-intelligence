@@ -1,47 +1,59 @@
 """
 analysis/embeddings.py
 ───────────────────────
-Generates visual feature vectors (embeddings) for each ad image.
+Generates visual feature vectors (embeddings) for each ad creative.
+
+Media-type-aware embedding aggregation:
+  - IMAGE / video preview fallback: single image embedding -> L2-normalised.
+  - VIDEO: embedding generated for each extracted representative frame
+    (local_frame_paths), aggregated via mean pooling -> L2-normalised.
+  - CAROUSEL / DCO / DPA: embedding generated for each available card asset
+    (local_card_paths + local_frame_paths), aggregated via mean pooling -> L2-normalised.
+  - Unavailable media: excluded from embeddings (remains in main dataset).
 
 Embedding tiers (selected automatically based on installed packages):
   Tier 1 — ResNet-18 (torchvision): 512-dim spatial features
   Tier 2 — HOG + HSV histogram (scikit-image): ~628-dim lightweight features
 
-Both tiers are L2-normalised before saving.
-
 Outputs:
-  output/embeddings.npy   — shape (N, D), one row per image
-  output/embedding_ids.json — ordered list of ad_ids matching embedding rows
-
-Note on limitations:
-  ResNet-18 was pretrained on ImageNet (natural photographs), not ad creatives.
-  It captures visual texture and layout well but may group unrelated ads whose
-  photographs look similar (e.g. "person holding product" across different brands).
-  This is a known limitation of generic image embeddings for ad analysis.
+  output/embeddings.npy      — shape (N, D), deterministic row order
+  output/embedding_ids.json  — ordered list of ad_ids matching embedding rows
+  output/embedding_meta.json — metadata (tier, pooling counts, exclusions)
 
 Usage:
     python analysis/embeddings.py
 """
 
-import sys
+from __future__ import annotations
+
 import json
+import sys
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import numpy as np
 import pandas as pd
+from PIL import Image
 from tqdm import tqdm
 from loguru import logger
 
-logger.remove()
-logger.add(sys.stderr, level="INFO",
-           format="<green>{time:HH:mm:ss}</green> | <level>{level:<8}</level> | {message}")
+from analysis.image_features import collect_ad_visual_paths
 
-DATA_DIR   = ROOT / "data"
+logger.remove()
+logger.add(
+    sys.stderr,
+    level="INFO",
+    format="<green>{time:HH:mm:ss}</green> | <level>{level:<8}</level> | {message}",
+)
+
+DATA_DIR = ROOT / "data"
 OUTPUT_DIR = ROOT / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+RANDOM_SEED = 42
 
 
 # ── Tier 1: ResNet-18 ──────────────────────────────────────────────────────────
@@ -51,62 +63,101 @@ def _load_resnet():
         import torch
         import torchvision.models as models
         import torchvision.transforms as T
-        model = models.resnet18(pretrained=True)
-        model.fc = torch.nn.Identity()          # remove classification head
+
+        torch.manual_seed(RANDOM_SEED)
+        try:
+            weights = models.ResNet18_Weights.DEFAULT
+            model = models.resnet18(weights=weights)
+        except Exception:
+            model = models.resnet18(pretrained=True)
+
+        model.fc = torch.nn.Identity()
         model.eval()
         transform = T.Compose([
             T.Resize((224, 224)),
             T.ToTensor(),
-            T.Normalize(mean=[0.485, 0.456, 0.406],
-                        std=[0.229, 0.224, 0.225]),
+            T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
         ])
         return model, transform, "resnet18"
-    except ImportError:
+    except Exception:
         return None, None, None
 
 
 def _embed_resnet(img_path: Path, model, transform) -> np.ndarray:
     import torch
-    from PIL import Image
-    img = Image.open(img_path).convert("RGB")
+
+    with Image.open(img_path) as raw_img:
+        img = raw_img.convert("RGB")
     tensor = transform(img).unsqueeze(0)
     with torch.no_grad():
-        vec = model(tensor).squeeze(0).numpy()
+        vec = model(tensor).squeeze(0).cpu().numpy().astype(np.float32)
     return vec
 
 
 # ── Tier 2: HOG + HSV histogram ───────────────────────────────────────────────
 
 def _embed_hog_hsv(img_path: Path) -> np.ndarray:
-    from PIL import Image
-    import numpy as np
-    from skimage.feature import hog
     from skimage.color import rgb2hsv
+    from skimage.feature import hog
 
-    img = Image.open(img_path).convert("RGB").resize((128, 128))
+    with Image.open(img_path) as raw_img:
+        img = raw_img.convert("RGB").resize((128, 128))
     arr = np.array(img)
 
-    # HOG features
     hog_feat = hog(
-        arr, orientations=8, pixels_per_cell=(16, 16),
-        cells_per_block=(2, 2), channel_axis=-1, feature_vector=True,
+        arr,
+        orientations=8,
+        pixels_per_cell=(16, 16),
+        cells_per_block=(2, 2),
+        channel_axis=-1,
+        feature_vector=True,
     )
 
-    # HSV colour histogram
     hsv = rgb2hsv(arr)
     h_hist = np.histogram(hsv[:, :, 0], bins=32, range=(0, 1))[0].astype(float)
     s_hist = np.histogram(hsv[:, :, 1], bins=16, range=(0, 1))[0].astype(float)
     v_hist = np.histogram(hsv[:, :, 2], bins=16, range=(0, 1))[0].astype(float)
 
-    vec = np.concatenate([hog_feat, h_hist, s_hist, v_hist])
-    return vec
+    return np.concatenate([hog_feat, h_hist, s_hist, v_hist]).astype(np.float32)
+
+
+def _embed_ad_assets(
+    paths: list[Path],
+    tier: str,
+    model=None,
+    transform=None,
+) -> np.ndarray:
+    """
+    Generate L2-normalised embedding for one or more visual assets (frames or cards)
+    by embedding each asset individually and mean-pooling.
+    """
+    vecs = []
+    for p in paths:
+        if tier == "resnet":
+            v = _embed_resnet(p, model, transform)
+        else:
+            v = _embed_hog_hsv(p)
+        # Normalise each frame/card vector before pooling so all frames/cards contribute equally
+        norm = float(np.linalg.norm(v))
+        if norm > 0:
+            v = v / norm
+        vecs.append(v)
+
+    if not vecs:
+        raise ValueError("No valid asset vectors generated")
+
+    pooled = np.mean(np.vstack(vecs), axis=0).astype(np.float32)
+    pooled_norm = float(np.linalg.norm(pooled))
+    if pooled_norm > 0:
+        pooled = pooled / pooled_norm
+    return pooled
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
-def run(csv_path: Path = None, tier_override: str = "auto") -> tuple:
+def run(csv_path: Optional[Path] = None, tier_override: str = "auto") -> tuple:
     """
-    Generate embeddings for all ads with downloaded images.
+    Generate deterministic ad-level embeddings for all ads with usable visuals.
     Returns (embedding_matrix, ad_ids, tier_used).
     """
     if csv_path is None:
@@ -116,56 +167,65 @@ def run(csv_path: Path = None, tier_override: str = "auto") -> tuple:
                 csv_path = p
                 break
 
-    if csv_path is None:
+    if csv_path is None or not csv_path.exists():
         logger.error("No CSV found.")
         sys.exit(1)
 
     df = pd.read_csv(csv_path, low_memory=False)
-    # Only rows with actual local images
-    has_img = df["local_image_path"].notna() & (df["local_image_path"].astype(str).str.strip() != "nan")
-    img_df  = df[has_img].copy()
-    logger.info(f"Found {len(img_df)} ads with downloaded images")
-
-    # Filter to images that actually exist on disk
-    valid_rows = []
-    for _, row in img_df.iterrows():
-        p = ROOT / str(row["local_image_path"])
-        if p.exists() and p.stat().st_size > 500:
-            valid_rows.append(row)
-    logger.info(f"{len(valid_rows)} image files found on disk")
-
-    if not valid_rows:
-        logger.error("No valid images found. Run image_downloader.py first.")
-        sys.exit(1)
+    total_ads = len(df)
 
     # Determine embedding tier
-    tier = tier_override
+    tier = tier_override.lower()
     model = transform = None
+    tier_label = "hog_hsv"
     if tier in ("auto", "resnet"):
         model, transform, tier_name = _load_resnet()
         if model is not None:
             tier = "resnet"
+            tier_label = tier_name or "resnet18"
             logger.info("Embedding tier: ResNet-18 (torchvision)")
         else:
             tier = "hog"
+            tier_label = "hog_hsv"
             logger.info("Embedding tier: HOG + HSV (torchvision not available)")
-    if tier == "hog":
+    else:
         logger.info("Embedding tier: HOG + HSV histogram (scikit-image)")
 
-    embeddings = []
-    ad_ids     = []
-    failed     = []
+    embeddings: list[np.ndarray] = []
+    ad_ids: list[str] = []
+    failed: list[str] = []
+    excluded_unavailable = 0
+    video_frame_pooled = 0
+    carousel_card_pooled = 0
+    preview_only_embedded = 0
 
-    for row in tqdm(valid_rows, desc=f"Generating {tier} embeddings", unit="img"):
-        img_path = ROOT / str(row["local_image_path"])
-        ad_id    = str(row["ad_id"])
+    for _, row in tqdm(list(df.iterrows()), desc=f"Generating {tier_label} embeddings", unit="ad"):
+        row_dict = row.to_dict()
+        ad_id = str(row_dict.get("ad_id", ""))
+        vis_status = str(row_dict.get("visual_processing_status") or "").lower()
+        media_source = str(row_dict.get("media_source") or "").lower()
+        media_type = str(row_dict.get("media_type") or row_dict.get("ad_format") or "").upper()
+
+        if vis_status == "unavailable":
+            excluded_unavailable += 1
+            continue
+
+        paths = collect_ad_visual_paths(row_dict, root=ROOT)
+        if not paths:
+            excluded_unavailable += 1
+            continue
+
         try:
-            if tier == "resnet":
-                vec = _embed_resnet(img_path, model, transform)
-            else:
-                vec = _embed_hog_hsv(img_path)
+            vec = _embed_ad_assets(paths, tier=tier, model=model, transform=transform)
             embeddings.append(vec)
             ad_ids.append(ad_id)
+
+            if media_source in ("video_preview", "card_video_preview") or vis_status == "preview_only":
+                preview_only_embedded += 1
+            elif media_type == "VIDEO" and len(paths) > 1:
+                video_frame_pooled += 1
+            elif media_type in ("CAROUSEL", "DCO", "DPA") and len(paths) > 1:
+                carousel_card_pooled += 1
         except Exception as exc:
             logger.debug(f"Embedding failed for {ad_id}: {exc}")
             failed.append(ad_id)
@@ -174,24 +234,42 @@ def run(csv_path: Path = None, tier_override: str = "auto") -> tuple:
         logger.error("No embeddings generated.")
         sys.exit(1)
 
-    matrix = np.array(embeddings, dtype=np.float32)
-    # L2 normalise
+    matrix = np.vstack(embeddings).astype(np.float32)
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    norms[norms == 0] = 1
+    norms[norms == 0] = 1.0
     matrix = matrix / norms
 
-    np.save(OUTPUT_DIR / "embeddings.npy", matrix)
-    with open(OUTPUT_DIR / "embedding_ids.json", "w") as f:
-        json.dump(ad_ids, f)
+    assert len(ad_ids) == matrix.shape[0], "Mismatch between ad_ids and embedding matrix rows"
+    assert len(set(ad_ids)) == len(ad_ids), "Duplicate ad_id in embedding_ids"
 
-    logger.info(f"Saved embeddings.npy  shape={matrix.shape}")
-    logger.info(f"Embedding failures: {len(failed)}")
+    np.save(OUTPUT_DIR / "embeddings.npy", matrix)
+    with open(OUTPUT_DIR / "embedding_ids.json", "w", encoding="utf-8") as f:
+        json.dump(ad_ids, f, indent=2)
+
+    emb_meta = {
+        "tier_used": tier_label,
+        "embedding_dim": int(matrix.shape[1]),
+        "total_ads": int(total_ads),
+        "embedded_ads": int(len(ad_ids)),
+        "excluded_unavailable": int(excluded_unavailable),
+        "failed": int(len(failed)),
+        "video_frame_pooled": int(video_frame_pooled),
+        "carousel_card_pooled": int(carousel_card_pooled),
+        "preview_only_embedded": int(preview_only_embedded),
+        "pooling_method": "mean_pooling_l2_normalised",
+        "random_seed": RANDOM_SEED,
+    }
+    with open(OUTPUT_DIR / "embedding_meta.json", "w", encoding="utf-8") as f:
+        json.dump(emb_meta, f, indent=2)
+
+    logger.info(f"Saved embeddings.npy shape={matrix.shape} | tier={tier_label}")
     logger.info(
-        "LIMITATION: These embeddings use generic ImageNet features, not "
-        "ad-specific training. Visual similarity reflects image style/composition, "
-        "not ad intent or product category."
+        f"Pooled: {video_frame_pooled} multi-frame videos, "
+        f"{carousel_card_pooled} multi-card carousels/DCO/DPA, "
+        f"{preview_only_embedded} preview-only fallbacks, "
+        f"{excluded_unavailable} excluded (unavailable)"
     )
-    return matrix, ad_ids, tier
+    return matrix, ad_ids, tier_label
 
 
 if __name__ == "__main__":

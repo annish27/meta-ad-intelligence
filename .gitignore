@@ -52,6 +52,7 @@ output/clustered_ads.csv
 output/cluster_summary.json
 output/clustering_meta.json
 output/embedding_ids.json
+output/embedding_meta.json
 output/embeddings.npy
 output/visualizations/*.png
 !output/visualizations/.gitkeep
