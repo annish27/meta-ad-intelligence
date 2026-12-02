@@ -355,7 +355,9 @@ def parse_ad(raw: dict, brand_display_name: str, is_sample: bool = False) -> Opt
         collation = raw.get("collationCount") or raw.get("collation_count") or 1
 
         # Ad status
-        is_active = raw.get("isActive") or raw.get("is_active")
+        is_active = raw.get("isActive")
+        if is_active is None:
+            is_active = raw.get("is_active")
         if is_active is None:
             ad_status = None
         else:

@@ -119,4 +119,10 @@ def show(df: pd.DataFrame, root: Path) -> None:
         primary_text = safe_str_val(ad.get("primary_text"), "")
         if primary_text:
             st.markdown("**Primary Ad Copy**")
-            st.text_area("", value=primary_text, height=160, disabled=True, label_visibility="collapsed")
+            st.text_area(
+                "Primary ad text",
+                value=primary_text,
+                height=160,
+                disabled=True,
+                label_visibility="collapsed",
+            )

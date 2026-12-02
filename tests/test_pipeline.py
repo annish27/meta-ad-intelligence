@@ -30,7 +30,7 @@ def test_required_directories_exist():
     ]
     for d in required:
         assert (ROOT / d).is_dir(), f"Missing directory: {d}"
-    print("  ✓ All required directories exist")
+    print("  [OK] All required directories exist")
 
 
 def test_required_files_exist():
@@ -46,7 +46,7 @@ def test_required_files_exist():
     ]
     for f in required:
         assert (ROOT / f).is_file(), f"Missing file: {f}"
-    print("  ✓ All required scaffold files exist")
+    print("  [OK] All required scaffold files exist")
 
 
 # ── Stage 2: Scraper / Parser ──────────────────────────────────────────────────
@@ -54,7 +54,7 @@ def test_required_files_exist():
 def test_config_brands():
     """Config must define all 13 brands with 3-tuple structure."""
     from scraper.config import BRANDS
-    assert len(BRANDS) >= 13, f"Expected ≥13 brands, got {len(BRANDS)}"
+    assert len(BRANDS) >= 13, f"Expected at least 13 brands, got {len(BRANDS)}"
     for entry in BRANDS:
         assert len(entry) == 3, f"Brand entry must be (query, slug, display): {entry}"
     slugs = [b[1] for b in BRANDS]
@@ -64,7 +64,7 @@ def test_config_brands():
     ]
     for s in required_slugs:
         assert s in slugs, f"Required brand slug missing from config: {s}"
-    print(f"  ✓ Config defines {len(BRANDS)} brands including all required ones")
+    print(f"  [OK] Config defines {len(BRANDS)} brands including all required ones")
 
 
 def test_mock_raw_files_exist():
@@ -74,7 +74,7 @@ def test_mock_raw_files_exist():
     assert len(json_files) > 0, (
         "No raw JSON files found. Run: python tests/generate_mock_raw.py"
     )
-    print(f"  ✓ Found {len(json_files)} raw JSON files in data/raw/")
+    print(f"  [OK] Found {len(json_files)} raw JSON files in data/raw/")
 
 
 def test_parser_on_mock_data():
@@ -99,7 +99,7 @@ def test_parser_on_mock_data():
     assert "ad_id" in df.columns
     assert "brand" in df.columns
     assert df["ad_id"].nunique() == len(df), "Duplicate ad_ids in dataset."
-    print(f"  ✓ Parser produced {len(df)} unique ads across {df['brand'].nunique()} brands")
+    print(f"  [OK] Parser produced {len(df)} unique ads across {df['brand'].nunique()} brands")
 
 
 def test_ads_csv_exists():
@@ -115,7 +115,7 @@ def test_ads_csv_exists():
     assert len(df) > 0, "data/ads.csv is empty."
     for col in ["brand", "ad_id", "ad_status", "ad_format", "is_sample_data"]:
         assert col in df.columns, f"Missing required column: {col}"
-    print(f"  ✓ data/ads.csv exists with {len(df)} rows and all required columns")
+    print(f"  [OK] data/ads.csv exists with {len(df)} rows and all required columns")
 
 
 # ── Runner ─────────────────────────────────────────────────────────────────────
@@ -137,15 +137,15 @@ if __name__ == "__main__":
     all_passed = True
     for stage_name, tests in stages:
         print(f"\n{stage_name}")
-        print("─" * 40)
+        print("-" * 40)
         for test_fn in tests:
             try:
                 test_fn()
             except AssertionError as e:
-                print(f"  ✗ {test_fn.__name__}: {e}")
+                print(f"  [FAIL] {test_fn.__name__}: {e}")
                 all_passed = False
             except Exception as e:
-                print(f"  ✗ {test_fn.__name__} (error): {e}")
+                print(f"  [FAIL] {test_fn.__name__} (error): {e}")
                 all_passed = False
 
     print()

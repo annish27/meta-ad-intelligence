@@ -1,177 +1,120 @@
 # Meta Ads Library Scraper & Visual Clustering
 
-> **Ad Intelligence Dashboard for Indian Health & Wellness D2C Brands**
+> **Competitive Ad Intelligence Dashboard for Indian Health & Wellness D2C Brands**
 
 ---
 
-## Overview
+## Project Overview
 
-This project collects advertisements from the Meta (Facebook/Instagram) Ad Library for leading Indian health and wellness D2C brands, processes the creative images, clusters them by visual similarity, and presents everything in an interactive Streamlit dashboard.
+This project scrapes real advertisements from the public Meta (Facebook/Instagram) Ad Library for 10 leading Indian health & wellness D2C brands, processes all creative formats (**IMAGE**, **VIDEO**, **CAROUSEL**, **DCO**, and **DPA**), extracts visual characteristics and pooled ResNet-18 embeddings, clusters creatives by visual similarity, and serves an interactive multi-page Streamlit dashboard.
 
-The dashboard lets you explore the full ad dataset — from a high-level summary down to an individual creative — and compare brands and visual clusters side by side.
+### Objective
 
----
+Collect a reproducible snapshot of public ads for the required brands, compare their creative formats and visual patterns, and make the results explorable from brand and cluster summaries down to individual ads.
 
-## Problem Statement
+### Features
 
-Understanding how competing brands advertise — what creatives they run, what calls to action they use, what visual patterns dominate — is valuable competitive intelligence. The Meta Ad Library is a public transparency tool that makes this data accessible to anyone. This project automates that collection and analysis for the Indian health and wellness D2C category.
-
----
-
-## Implementation Status
-
-| Feature | Status |
-|---|---|
-| Meta Ad Library scraper (Playwright, country=IN, all ad types) | ✅ Implemented |
-| GraphQL response interception + pagination via scroll | ✅ Implemented |
-| Raw JSON saved per brand to `data/raw/` | ✅ Implemented |
-| Field normalisation: ad_id, text, CTA, format, dates, platforms, URLs | ✅ Implemented |
-| Master dataset: `data/ads.csv` + `data/ads.json` | ✅ Implemented |
-| Mock/sample dataset for pipeline testing without scraping | ✅ Implemented |
-| Creative image downloading to `images/<brand>/` | 🔲 Planned (Stage 4) |
-| Visual feature extraction: orientation, dominant colours, text density | 🔲 Planned (Stage 5) |
-| Image embeddings (ResNet-18 / HOG fallback) | 🔲 Planned (Stage 6) |
-| Visual clustering (KMeans + elbow/silhouette evaluation) | 🔲 Planned (Stage 6) |
-| Cluster analysis: brand distribution, CTA, colours, layout summaries | 🔲 Planned (Stage 7) |
-| Streamlit dashboard | 🔲 Planned (Stage 8) |
-| Cluster explorer + brand explorer | 🔲 Planned (Stage 9) |
-| Brand comparison + cluster comparison | 🔲 Planned (Stage 10) |
-| Ad filtering and full-text search | 🔲 Planned (Stage 11) |
-
----
-
-## Scraping Notes
-
-**Why no official API?** The Meta Ad Library API (`/ads_archive`) only returns political/issue ads globally, and commercial ads delivered in the EU/UK. Indian-only commercial ads — the target of this project — are not accessible through it.
-
-**What this scraper does instead:** It opens the public Ad Library website (`facebook.com/ads/library/?country=IN`) in a headless browser and intercepts the GraphQL JSON responses that the page fetches as it loads and scrolls. This is the same data any logged-out visitor sees. No login, no credentials, no CAPTCHA solving.
-
-**Verified working:** 20 real ads retrieved for Kapiva, 20 for OZiva, all with genuine ad IDs, ad copy, CTA types, start/end dates, landing URLs, and creative image URLs.
+- Playwright/Chromium collection from the public India Ad Library, with GraphQL response interception, scrolling, and ad-ID deduplication.
+- Normalised ad records retaining copy, CTA, status, dates, landing page, publisher platforms, Ad Library URL, and media metadata.
+- Format-aware image, video, carousel, DCO, and DPA processing; ads without usable media remain in the dataset.
+- CV-derived visual features and pooled ResNet-18 image/frame/card embeddings (HOG/HSV fallback where PyTorch is unavailable).
+- PCA + KMeans clustering, silhouette evaluation, representative creatives, and data-derived cluster profiles.
+- Streamlit pages for Dashboard, Cluster Explorer/Detail, Brand Explorer/Comparison, Cluster Comparison, Ad Search, and Ad Detail.
 
 ---
 
 ## Architecture
 
-> Components marked 🔲 are planned and not yet implemented.
-
-```
-Meta Ad Library (public search, country=IN)
-        ↓  Playwright headless browser intercepts GraphQL responses
-   Scraper  (scraper/scraper.py)                      ✅ implemented
-        ↓  data/raw/<brand>.json
-   Parser + Cleaner  (scraper/parser.py)              ✅ implemented
-        ↓  data/ads.csv + data/ads.json
-   Image Downloader  (analysis/image_downloader.py)   🔲 planned
-        ↓  images/<brand>/<ad_id>.jpg
-   Feature Extractor  (analysis/image_features.py)    🔲 planned
-        ↓  orientation, dominant colours, text density added to dataset
-   Embedding Generator  (analysis/embeddings.py)      🔲 planned
-        ↓  ResNet-18 or HOG/colour-histogram vectors
-   Clustering  (analysis/clustering.py)               🔲 planned
-        ↓  output/clustered_ads.csv  +  elbow/silhouette plots
-   Cluster Analysis  (analysis/cluster_analysis.py)   🔲 planned
+```text
+Meta Ads Library (public search, country=IN)
+        ↓  Playwright headless Chromium intercepts GraphQL responses
+   Playwright Scraper  (scraper/scraper.py, scraper/scrape_all_brands.py)
+        ↓  data/real/<brand>.json
+   Parser & Normaliser  (scraper/parser.py)
+        ↓  Canonical dataset: data/real_ads.csv + data/real_ads.json
+   Media Processing  (analysis/image_downloader.py)
+        │  • IMAGE → images/<brand>/<ad_id>.jpg
+        │  • VIDEO → images/<brand>/<ad_id>.mp4 + 4 evenly spaced frames
+        │            (fallback: <ad_id>_preview.jpg, tagged video_preview)
+        │  • CAROUSEL / DCO / DPA → per-card images & card video frames
+        ↓
+   Visual Features  (analysis/image_features.py)
+        │  • orientation, width, height, aspect ratio, file size
+        │  • dominant colours (KMeans) + colour names
+        │  • text density (EasyOCR if installed, else documented CV edge proxy)
+        │  • heuristic layout classification
+        ↓
+   Embeddings  (analysis/embeddings.py)
+        │  • ResNet-18 512-dim (or HOG+HSV fallback)
+        │  • Mean pooling across video frames & carousel/DCO/DPA cards
+        ↓  output/embeddings.npy + output/embedding_ids.json + output/embedding_meta.json
+   Clustering  (analysis/clustering.py)
+        │  • PCA (50D, 80.7% variance) + KMeans (seed=42)
+        │  • Elbow (KneeLocator) + silhouette validation (k=2..15)
+        ↓  output/clustered_ads.csv + output/clustering_meta.json + plots
+   Cluster Analysis  (analysis/cluster_analysis.py)
         ↓  output/cluster_summary.json
-   Streamlit Dashboard  (ui/app.py)                   🔲 planned
+   Streamlit UI  (ui/app.py + ui/pages/*)
 ```
 
 ---
 
-## Tech Stack
+## Implementation Status
 
-| Component | Technology | Status |
+| Stage | Component | Status |
 |---|---|---|
-| Scraping | Python + Playwright (headless Chromium) | ✅ |
-| Data storage | pandas, CSV, JSON | ✅ |
-| Image processing | Pillow, scikit-image | 🔲 planned |
-| Visual embeddings (primary) | ResNet-18 via torchvision | 🔲 planned |
-| Visual embeddings (fallback) | Colour histogram + HOG via scikit-image | 🔲 planned |
-| Text density | EasyOCR (optional) | 🔲 planned |
-| Clustering | scikit-learn KMeans | 🔲 planned |
-| Cluster count selection | Elbow method + silhouette score (kneed) | 🔲 planned |
-| Dimensionality reduction | PCA (clustering), UMAP (visualisation) | 🔲 planned |
-| Dashboard | Streamlit | 🔲 planned |
-| Charts | Plotly | 🔲 planned |
+| Scraper | Playwright GraphQL interception across 10 required brands (`country=IN`) | ✅ Complete |
+| Parser | Canonical schema preserving `media_type`, `media_source`, `video_url`, `preview_image_url`, `carousel_card_count`, `frame_count`, `visual_processing_status` | ✅ Complete |
+| Media Processing | Image download, `.mp4` video download + 4-frame extraction, preview fallback, multi-card CAROUSEL/DCO/DPA extraction | ✅ Complete |
+| Visual Features | Dimensions, orientation, dominant colours + names, CV/OCR text density, heuristic layout classification | ✅ Complete |
+| Embeddings | Pretrained ResNet-18 (512D) with frame/card mean pooling + HOG/HSV fallback | ✅ Complete |
+| Clustering | PCA 50D + KMeans (`k=7` selected via KneeLocator elbow & silhouette validation) | ✅ Complete |
+| Cluster Analysis | Brand, media-type, orientation, colour, text density, layout, CTA, status & representative creatives | ✅ Complete |
+| Streamlit UI | Dashboard, Cluster Explorer & Detail, Brand Explorer, Brand Comparison, Cluster Comparison, Ad Search, Ad Detail | ✅ Complete |
+| Tests & Docs | Unit + integration suite (`pytest`) and methodology report (`reports/methodology.md`) | ✅ Complete |
 
 ---
 
 ## Installation
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/annish27/meta-ad-intelligence.git
 cd meta-ad-intelligence
 
 python -m venv venv
-
-# Windows
+# Windows:
 venv\Scripts\activate
+# macOS / Linux:
+# source venv/bin/activate
 
-# macOS / Linux
-source venv/bin/activate
-```
-
-### Full install (recommended — includes PyTorch for ResNet-18 embeddings)
-
-```bash
 pip install -r requirements.txt
 playwright install chromium
 ```
 
-### Minimal install (no PyTorch — uses HOG/colour-histogram fallback)
-
-```bash
-pip install -r requirements-minimal.txt
-playwright install chromium
-```
-
-> **Note on PyTorch:** For the CPU-only build (smaller download), replace the torch/torchvision lines in `requirements.txt` with the CPU wheel:
-> ```bash
-> pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-> ```
-
----
-
-## Environment Variables
-
-Copy `.env.example` to `.env` and edit as needed:
-
-```bash
-cp .env.example .env
-```
-
-Key settings:
-
-| Variable | Default | Description |
-|---|---|---|
-| `MAX_ADS_PER_BRAND` | `100` | Maximum ads to collect per brand |
-| `SCROLL_DELAY_SECONDS` | `2` | Delay between scroll actions (seconds) |
-| `BRAND_DELAY_SECONDS` | `5` | Delay between brands (seconds) |
-| `BROWSER_MODE` | `headless` | `headless` or `headed` |
-| `EMBEDDING_TIER` | `auto` | `resnet`, `hog`, or `auto` |
-| `IS_SAMPLE_DATA` | `false` | Set `true` when using mock data |
-
-No API keys or Meta credentials are required.
+> **Minimal install (without PyTorch/EasyOCR):** `pip install -r requirements-minimal.txt` — the embedding pipeline automatically falls back to HOG + HSV histograms and text density falls back to the CV morphological edge proxy.
 
 ---
 
 ## Running the Pipeline
 
-Run each step in order. Each step reads from the previous step's output.
-
-### 1. Scrape ads
+### 1. Scrape real ads (all 10 required brands)
 
 ```bash
-python scraper/scraper.py
+python -m scraper.scrape_all_brands
 ```
 
-Writes one JSON file per brand to `data/raw/`. Then generates `data/ads.csv` and `data/ads.json`.
+Writes raw GraphQL JSON per brand to `data/real/<brand>.json` and builds `data/real_ads.csv` + `data/real_ads.json`.
+To rebuild `data/real_ads.csv` from already-scraped JSON without re-scraping:
 
-### 2. Download creative images
+```bash
+python -m scraper.scrape_all_brands --rebuild-only
+```
+
+### 2. Download media & extract video frames / carousel cards
 
 ```bash
 python analysis/image_downloader.py
 ```
-
-Downloads thumbnail images to `images/<brand>/`.
 
 ### 3. Extract visual features
 
@@ -179,195 +122,122 @@ Downloads thumbnail images to `images/<brand>/`.
 python analysis/image_features.py
 ```
 
-Adds orientation, dominant colours, and text density columns to the dataset.
+### 4. Generate pooled visual embeddings
 
-### 4. Run clustering
+```bash
+python analysis/embeddings.py
+```
+
+### 5. Run clustering & generate plots
 
 ```bash
 python analysis/clustering.py
 ```
 
-Generates `output/clustered_ads.csv` and elbow/silhouette plots.
-
-### 5. Analyse clusters
+### 6. Compute cluster analysis summaries
 
 ```bash
 python analysis/cluster_analysis.py
 ```
 
-Generates `output/cluster_summary.json`.
-
-### 6. Launch the dashboard
+### 7. Launch the Streamlit dashboard
 
 ```bash
 streamlit run ui/app.py
 ```
 
-Opens the interactive dashboard at `http://localhost:8501`.
+### 8. Run tests
+
+```bash
+python tests/test_media_pipeline.py
+python tests/test_pipeline.py
+python -m pytest -v
+```
 
 ---
 
-## Dataset Structure
+## Configuration
 
-`data/ads.csv` — one row per advertisement:
-
-| Column | Description |
-|---|---|
-| `brand` | Brand display name |
-| `ad_id` | Unique ad identifier from the Ad Library |
-| `ad_status` | `active` or `inactive` |
-| `primary_text` | Main ad copy text |
-| `cta_type` | Call-to-action type (e.g. `SHOP_NOW`, `LEARN_MORE`) |
-| `ad_format` | `IMAGE`, `VIDEO`, or `CAROUSEL` |
-| `start_date` | Date the ad started running (if available) |
-| `end_date` | Date the ad stopped running (if available) |
-| `landing_page_url` | Destination URL (if available) |
-| `creative_url` | CDN URL of the creative image/thumbnail |
-| `local_image_path` | Relative path to downloaded image |
-| `page_name` | Facebook page name of the advertiser |
-| `page_id` | Numeric Facebook page ID |
-| `platforms` | Platforms the ad ran on (Facebook, Instagram, etc.) |
-| `ad_library_url` | Direct link to this ad in the Meta Ad Library |
-| `orientation` | `horizontal`, `vertical`, or `square` |
-| `width` | Image width in pixels |
-| `height` | Image height in pixels |
-| `dominant_colors` | Top 5 dominant hex colour codes |
-| `text_density` | `minimal`, `medium`, or `heavy` (OCR estimate, may be null) |
-| `text_density_raw` | Raw OCR text area ratio 0–1 (may be null) |
-| `layout_type` | Heuristic layout classification (may be null) |
-| `cluster_id` | Assigned visual cluster (added after clustering step) |
-| `scraped_at` | ISO timestamp of when this ad was collected |
-| `is_sample_data` | `true` if this row is mock/sample data |
-
----
-
-## Clustering Methodology
-
-*(Full write-up in `reports/methodology.md` — updated after clustering step)*
-
-**Visual features:** Each ad image is passed through a pretrained ResNet-18 network (or HOG + colour histogram as fallback). The penultimate layer produces a 512-dimensional feature vector capturing spatial layout, texture, and colour relationships.
-
-**Dimensionality reduction:** PCA reduces the embedding to 50 dimensions before clustering, preserving the dominant variance while making KMeans more efficient and stable.
-
-**Clustering:** KMeans on the PCA-reduced embeddings.
-
-**Cluster count selection:** Both the elbow method (inertia curve) and silhouette score are computed for k = 2 to 15. The final k is chosen where the elbow occurs and the silhouette score remains reasonable.
-
-**Visualisation:** A 2D scatter plot is generated using UMAP (or PCA as fallback) to visually confirm cluster separation.
-
----
-
-## Cluster Analysis
-
-For each cluster, the following are computed directly from the data:
-
-| Metric | Method |
-|---|---|
-| Orientation distribution | From image dimensions (directly measured) |
-| Dominant colour palette | KMeans on pixel RGB values (CV-derived) |
-| CTA distribution | From scraped CTA field |
-| Text density distribution | From OCR estimate (labelled as estimate) |
-| Layout classification | Heuristic image analysis (labelled as heuristic) |
-| Brand distribution | From scraped brand field |
-| Representative ads | 5 ads closest to cluster centroid in embedding space |
-
----
-
-## UI Pages
-
-| Page | Description |
-|---|---|
-| **Dashboard** | KPI cards, format/brand/cluster charts, overview metrics |
-| **Clusters** | Grid of cluster cards; click to explore a cluster |
-| **Cluster Detail** | Deep-dive into one cluster: stats, charts, ad gallery |
-| **Brands** | Select a brand and explore its ad portfolio |
-| **Brand Comparison** | Compare two brands side by side |
-| **Cluster Comparison** | Compare two clusters side by side |
-| **Ad Search** | Filter and search all ads; click any ad for full detail |
-
----
-
-## Limitations
-
-- The Meta Ad Library's public search interface is a transparency tool, not an official data API. Its internal GraphQL schema can change without notice, which may require updating `scraper/parser.py`.
-- Indian commercial ads are not available through the official Meta Ad Library API (`/ads_archive`), which only covers political/issue ads globally and commercial ads delivered in the EU/UK.
-- Ad creative images are served as signed CDN URLs that expire after a few days. Images must be downloaded promptly after scraping.
-- Video creatives are collected as thumbnail images only — video content is not analysed.
-- Text density is an OCR estimate, not ground truth. It is labelled as such throughout the UI.
-- Layout type classification is a heuristic. It is labelled as such throughout the UI.
-- The number of retrievable ads per brand depends on Meta's search result ranking. Very active brands may have more ads available than less active ones.
-
----
-
-## Future Improvements
-
-- Scheduled scraping to track creative changes over time
-- Full video creative analysis (scene detection, audio transcription)
-- Stronger image embeddings (CLIP or DINOv2) for better semantic clustering
-- Automated creative trend detection across date ranges
-- Export of cluster reports to PDF
-
----
-
-## Brands Covered
-
-| Brand | Category |
-|---|---|
-| Kapiva | Ayurvedic supplements & nutrition |
-| OZiva | Plant-based nutrition & wellness |
-| Zandu | Ayurvedic health & wellness |
-| Dabur | FMCG health & wellness |
-| Himalaya Wellness | Herbal health & personal care |
-| Patanjali | Ayurvedic FMCG & wellness |
-| Wow Skin Science | Natural personal care & wellness |
-| MuscleBlaze | Sports nutrition & fitness supplements |
-| HealthKart | Health supplements & nutrition |
-| Mamaearth | Natural personal care & wellness |
-| Beardo | Men's grooming & wellness |
-| The Moms Co. | Natural baby & mother care |
-| Plum Goodness | Clean beauty & wellness |
-
----
+Scraping does not require Meta credentials. Optionally copy `.env.example` to `.env` and adjust `MAX_ADS_PER_BRAND`, `SCROLL_DELAY_SECONDS`, `BRAND_DELAY_SECONDS`, `BROWSER_MODE`, or `SCRAPER_PROXY`. Leave delays respectful; do not use credentials or attempt to bypass access controls.
 
 ## Project Structure
 
+```text
+scraper/       Playwright collection, parsing, and brand configuration
+analysis/      Media download, visual features, embeddings, clustering, summaries
+data/          Scraper inputs and generated CSV/JSON datasets
+images/        Downloaded creative media and extracted frames/cards
+output/        Embeddings, cluster labels/summary, and visualisations
+ui/            Streamlit entry point, utilities, and dashboard pages
+tests/         Pipeline tests and isolated sample fixtures
+reports/       Methodology and findings
 ```
-meta-ad-intelligence/
-├── data/
-│   ├── raw/                    # Raw scraper output (one JSON per brand)
-│   ├── processed/              # Intermediate cleaned files
-│   ├── ads.csv                 # Master structured dataset
-│   └── ads.json
-├── images/
-│   └── <brand_slug>/           # Downloaded creative images
-├── scraper/
-│   ├── config.py               # Brand list, URLs, delays, field mappings
-│   ├── scraper.py              # Playwright scraper
-│   └── parser.py               # Normalises raw JSON → structured dataset
-├── analysis/
-│   ├── image_downloader.py     # Downloads creative images
-│   ├── image_features.py       # Extracts orientation, colours, text density
-│   ├── embeddings.py           # ResNet-18 / HOG embedding generation
-│   ├── clustering.py           # PCA + KMeans + evaluation plots
-│   └── cluster_analysis.py     # Per-cluster statistics and summaries
-├── ui/
-│   ├── app.py                  # Streamlit entry point
-│   └── pages/                  # One file per dashboard page
-├── output/
-│   ├── clustered_ads.csv
-│   ├── cluster_summary.json
-│   └── visualizations/
-├── tests/
-│   ├── mock_data/              # Small clearly-labelled sample dataset
-│   └── test_pipeline.py
-├── reports/
-│   └── methodology.md
-├── .env.example
-├── requirements.txt
-├── requirements-minimal.txt
-└── README.md
+
+Generated datasets, media, embeddings, and outputs are ignored by Git; run the documented pipeline to create them locally. The dashboard loads `output/clustered_ads.csv` first, then `data/real_ads.csv`, and finally `data/ads.csv`.
+
+## Verified Dataset and Results
+
+The current local generated snapshot in `data/real_ads.csv` contains 279 unique real ads across the 10 required brands, with no sample rows. **277 of 279 real ads had usable creative assets for visual processing; 2 had no usable creative URL.** The visual pipeline generated 277 ResNet-18 embeddings and assigned them to 7 clusters; the two unavailable ads remain in the dataset with `cluster_id=-1`.
+
+The selected `k=7` silhouette score is **0.1234** (global maximum: **0.1640 at k=2**). Silhouette is a measure of cluster separation, not accuracy; the modest selected score reflects overlapping and heterogeneous creative patterns. See [reports/methodology.md](reports/methodology.md) for the selection rationale and cluster-level results.
+
+## Troubleshooting
+
+- **Chromium missing:** Run `playwright install chromium` after installing project requirements.
+- **Scrape returns no ads:** Check network access and whether the public Ad Library page or its GraphQL response format has changed; inspect the scraper logs. The scraper does not bypass login walls or CAPTCHAs.
+- **Media URLs fail:** Signed CDN URLs expire; scrape again and rerun `python analysis/image_downloader.py`. Ads with unavailable assets are retained and excluded only from visual analysis.
+- **Dashboard reports no data:** Run the scraper/data-generation and analysis steps above, then launch Streamlit from the repository root.
+- **ResNet-18 dependencies unavailable:** Install `requirements.txt`; the minimal dependency set uses the documented HOG/HSV embedding fallback.
+
+## Verification
+
+Run the two focused checks and the test suite from the repository root:
+
+```bash
+python tests/test_media_pipeline.py
+python tests/test_pipeline.py
+python -m pytest -v
 ```
+
+The media tests include conditional integrity checks against generated real-data artifacts when they are present.
 
 ---
 
-*This project was built as a technical assessment for an Ad Intelligence / Competitive Creative Analysis tool.*
+## Real vs. Sample Data
+
+- **Real dataset (`data/real_ads.csv`):** 279 genuine unique ads across all 10 required brands (`Kapiva`, `OZiva`, `Zandu`, `Dabur`, `Himalaya Wellness`, `Patanjali`, `Wow Skin Science`, `MuscleBlaze`, `HealthKart`, `Mamaearth`). Every row has `is_sample_data=False`.
+- **Mock/sample dataset (`tests/mock_data/sample_ads.csv`):** Retained as an isolated fixture for offline testing. The Streamlit UI prominently displays whether loaded data is **Real data** or **Sample/mock data** and never mixes them silently.
+
+---
+
+## Media Handling & Limitations
+
+### Creative Format Coverage (279 Real Ads)
+
+| Media Type | Count | Processing Strategy |
+|---|---|---|
+| `VIDEO` | 107 | Original `.mp4` downloaded where accessible (103 ads → 4 evenly spaced frames extracted each); 4 ads without accessible `.mp4` fell back to `video_preview` (`visual_processing_status="preview_only"`). Videos are never renamed to `.jpg`. |
+| `DCO` | 69 | All card images and/or card videos extracted (`local_card_paths` + `local_frame_paths`) and mean-pooled into one ad-level embedding while preserving `media_type="DCO"`. |
+| `DPA` | 58 | All dynamic product catalogue card images (1–7 cards per ad) extracted and mean-pooled while preserving `media_type="DPA"`. |
+| `IMAGE` | 33 | Direct high-res creative image downloaded and embedded. |
+| `CAROUSEL` | 10 | All 2–10 carousel card images downloaded and mean-pooled into one ad-level embedding. |
+| `UNKNOWN` | 2 | Snapshot contained no creative image, video, or card URL (`visual_processing_status="unavailable"`). Retained in `real_ads.csv` & UI with a clear `"Visual unavailable"` state; excluded only from visual clustering (`cluster_id=-1`). |
+
+### Key Limitations
+
+- **Meta Ad Library API & Scraping:** Coverage for this Indian commercial-ad use case is limited through the API, so Playwright reads the public Ad Library page's GraphQL responses (`country=IN`). Results depend on Meta's public search ranking and page-scroll pagination.
+- **Expiring Signed CDN URLs:** Facebook CDN URLs (`scontent.*.fbcdn.net`, `video.*.fbcdn.net`) carry short-lived signatures (`oe` timestamps) and expire within days. Media must be downloaded promptly after scraping.
+- **DCO / DPA Dynamic Assembly:** Dynamic Creative Optimization (`DCO`) and Dynamic Product Ads (`DPA`) assemble combinations dynamically at impression time. Our scraper captures the snapshot cards exposed by Meta, which may omit some variants or contain redacted assets.
+- **Missing Creatives:** 2 ads returned empty snapshots without usable media assets; they remain documented as `unavailable` rather than fabricated.
+- **Text Density & Layout Heuristics:** Because `easyocr` is optional and not installed in the base CPU environment, text density uses a documented OpenCV morphological gradient + horizontal text-band proxy (`text_density_method="heuristic_edge_proxy"`), and `layout_type` uses rule-based CV region heuristics. Neither should be interpreted as ground-truth computer-vision labels.
+
+---
+
+## Clustering Summary
+
+- **Embeddings:** Pretrained ResNet-18 (`512D`, L2-normalised, mean-pooled across 589 video frames and multi-card assets) for **277** ads with usable visuals.
+- **Dimensionality Reduction:** PCA `512D → 50D` (`80.7%` variance explained, `random_seed=42`).
+- **Cluster Selection:** Evaluated `k = 2..15`. Global silhouette peaked at trivial `k=2` (`0.1640`), while `KneeLocator` identified the inertia elbow at `k=7` (also a local silhouette peak at `0.1234`). Therefore `k=7` was selected as the data-driven cluster count.
+- **Representative Creatives:** Top 5 ads closest to each cluster centroid in 50D PCA space.
+
+Full methodology and cluster-by-cluster findings are documented in [reports/methodology.md](reports/methodology.md).
