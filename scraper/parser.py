@@ -143,39 +143,181 @@ def _extract_cta(snapshot: dict) -> Optional[str]:
     return None
 
 
-def _infer_ad_format(snapshot: dict, collation_count: int) -> str:
+def _infer_media_type(snapshot: dict, collation_count: int) -> str:
     """
-    Infer ad format from snapshot content.
-
-    Real GraphQL data provides snapshot.display_format with values:
-      IMAGE, VIDEO, CAROUSEL, DCO (dynamic catalogue), DCO_VIDEO
-    We normalise DCO → IMAGE (or VIDEO if it has videos), since it is
-    still a creative unit — just dynamically assembled.
-
-    Returns: IMAGE | VIDEO | CAROUSEL
+    Preserve the raw Meta Ad Library media type when present:
+      IMAGE | VIDEO | CAROUSEL | DCO | DPA | UNKNOWN
     """
     if not snapshot:
-        return "IMAGE"
+        return "UNKNOWN"
 
-    display_format = (snapshot.get("display_format") or "").upper()
-    if display_format in ("VIDEO", "DCO_VIDEO"):
-        return "VIDEO"
-    if display_format == "CAROUSEL":
-        return "CAROUSEL"
-    if display_format in ("IMAGE", "DCO"):
-        # DCO ads may still contain videos in their cards
-        cards = snapshot.get("cards") or []
-        if any(c.get("video_hd_url") or c.get("video_sd_url") for c in cards):
-            return "VIDEO"
-        return "IMAGE"
+    display_format = _safe_str(snapshot.get("display_format"))
+    if display_format:
+        fmt = display_format.upper()
+        if fmt in ("IMAGE", "VIDEO", "CAROUSEL", "DCO", "DPA"):
+            return fmt
+        if fmt == "DCO_VIDEO":
+            return "DCO"
 
-    # Fallback: infer from content
+    # Fallback inference when display_format is omitted (e.g. mock data)
     if snapshot.get("videos"):
         return "VIDEO"
     cards = snapshot.get("cards") or []
-    if len(cards) > 1 or collation_count > 1:
+    if len(cards) > 1:
         return "CAROUSEL"
-    return "IMAGE"
+    if len(cards) == 1:
+        c = cards[0]
+        if c.get("video_hd_url") or c.get("video_sd_url") or c.get("video_preview_image_url"):
+            return "VIDEO"
+        if c.get("original_image_url") or c.get("resized_image_url") or c.get("watermarked_resized_image_url"):
+            return "IMAGE"
+    if snapshot.get("images"):
+        return "IMAGE"
+    return "UNKNOWN"
+
+
+def _infer_ad_format(snapshot: dict, collation_count: int) -> str:
+    """
+    Normalised creative format bucket: IMAGE | VIDEO | CAROUSEL | UNKNOWN.
+    Preserves raw format separately in media_type (IMAGE/VIDEO/CAROUSEL/DCO/DPA/UNKNOWN).
+    """
+    media_type = _infer_media_type(snapshot, collation_count)
+    if media_type in ("IMAGE", "VIDEO", "CAROUSEL", "UNKNOWN"):
+        return media_type
+
+    # DCO / DPA normalisation based on card contents
+    cards = (snapshot or {}).get("cards") or []
+    has_vid = any(c.get("video_hd_url") or c.get("video_sd_url") or c.get("video_preview_image_url") for c in cards)
+    has_img = any(c.get("original_image_url") or c.get("resized_image_url") or c.get("watermarked_resized_image_url") for c in cards)
+    if has_vid and not has_img:
+        return "VIDEO"
+    if len(cards) > 1:
+        return "CAROUSEL"
+    if has_vid:
+        return "VIDEO"
+    if has_img:
+        return "IMAGE"
+    return "UNKNOWN"
+
+
+def _extract_media_metadata(snapshot: dict, collation_count: int) -> dict:
+    """
+    Extract full media-type-aware metadata from snapshot without fabricating assets.
+    """
+    snapshot = snapshot or {}
+    media_type = _infer_media_type(snapshot, collation_count)
+    ad_format = _infer_ad_format(snapshot, collation_count)
+
+    images = snapshot.get("images") or []
+    videos = snapshot.get("videos") or []
+    cards = snapshot.get("cards") or []
+    carousel_card_count = len(cards)
+
+    media_assets = []
+    direct_image_url = None
+    video_url = None
+    preview_image_url = None
+    first_card_image_url = None
+
+    for img in images:
+        url = _safe_str(
+            img.get("original_image_url")
+            or img.get("resized_image_url")
+            or img.get("watermarked_resized_image_url")
+        )
+        if url:
+            if direct_image_url is None:
+                direct_image_url = url
+            media_assets.append({"kind": "image", "image_url": url})
+
+    for vid in videos:
+        v_sd = _safe_str(vid.get("video_sd_url"))
+        v_hd = _safe_str(vid.get("video_hd_url"))
+        v_prev = _safe_str(vid.get("video_preview_image_url"))
+        if v_sd or v_hd or v_prev:
+            if video_url is None:
+                video_url = v_hd or v_sd
+            if preview_image_url is None:
+                preview_image_url = v_prev
+            media_assets.append({
+                "kind": "video",
+                "video_sd_url": v_sd,
+                "video_hd_url": v_hd,
+                "preview_url": v_prev,
+            })
+
+    has_card_video = False
+    has_card_image = False
+    for idx, card in enumerate(cards):
+        c_img = _safe_str(
+            card.get("original_image_url")
+            or card.get("resized_image_url")
+            or card.get("watermarked_resized_image_url")
+        )
+        c_vsd = _safe_str(card.get("video_sd_url"))
+        c_vhd = _safe_str(card.get("video_hd_url"))
+        c_prev = _safe_str(card.get("video_preview_image_url"))
+        if c_img:
+            has_card_image = True
+            if first_card_image_url is None:
+                first_card_image_url = c_img
+        if c_vsd or c_vhd or c_prev:
+            has_card_video = True
+            if video_url is None:
+                video_url = c_vhd or c_vsd
+            if preview_image_url is None:
+                preview_image_url = c_prev
+        if c_img or c_vsd or c_vhd or c_prev:
+            if (c_vsd or c_vhd or c_prev) and c_img:
+                kind = "card_mixed"
+            elif c_vsd or c_vhd or c_prev:
+                kind = "card_video"
+            else:
+                kind = "card_image"
+            media_assets.append({
+                "kind": kind,
+                "card_index": idx,
+                "image_url": c_img,
+                "video_sd_url": c_vsd,
+                "video_hd_url": c_vhd,
+                "preview_url": c_prev,
+            })
+
+    creative_url = direct_image_url or preview_image_url or first_card_image_url or video_url
+
+    if direct_image_url:
+        media_source = "direct_image"
+    elif videos:
+        if video_url:
+            media_source = "video_file"
+        elif preview_image_url:
+            media_source = "video_preview"
+        else:
+            media_source = "none"
+    elif cards and (has_card_video or has_card_image):
+        if has_card_video and has_card_image:
+            media_source = "card_mixed"
+        elif has_card_video:
+            media_source = "card_video"
+        else:
+            media_source = "card_image"
+    else:
+        media_source = "none"
+
+    has_any_asset = len(media_assets) > 0
+    return {
+        "media_type": media_type,
+        "ad_format": ad_format,
+        "media_source": media_source,
+        "creative_url": creative_url,
+        "video_url": video_url,
+        "preview_image_url": preview_image_url,
+        "carousel_card_count": carousel_card_count,
+        "media_assets_json": json.dumps(media_assets) if media_assets else None,
+        "media_download_status": "pending" if has_any_asset else "no_asset",
+        "visual_processing_status": "pending" if has_any_asset else "unavailable",
+        "frame_count": 0,
+    }
 
 
 def _extract_platforms(ad: dict) -> Optional[str]:
@@ -231,11 +373,10 @@ def parse_ad(raw: dict, brand_display_name: str, is_sample: bool = False) -> Opt
         )
         page_id = _safe_str(raw.get("pageID") or raw.get("page_id"))
 
-        # Creative fields
+        # Creative & media-aware fields
         primary_text = _extract_primary_text(snapshot)
         cta_type = _extract_cta(snapshot)
-        ad_format = _infer_ad_format(snapshot, collation)
-        creative_url = _extract_image_url(snapshot)
+        media_meta = _extract_media_metadata(snapshot, collation)
         landing_url = _extract_landing_url(snapshot)
         platforms = _extract_platforms(raw)
 
@@ -243,31 +384,49 @@ def parse_ad(raw: dict, brand_display_name: str, is_sample: bool = False) -> Opt
         ad_library_url = f"{AD_LIBRARY_BASE_URL}?id={ad_id}" if ad_id else None
 
         row = {
-            "brand":            brand_display_name,
-            "ad_id":            ad_id,
-            "ad_status":        ad_status,
-            "primary_text":     primary_text,
-            "cta_type":         cta_type,
-            "ad_format":        ad_format,
-            "start_date":       _safe_date(start_ts),
-            "end_date":         _safe_date(end_ts),
-            "landing_page_url": landing_url,
-            "creative_url":     creative_url,
-            "local_image_path": None,       # filled by image_downloader.py
-            "page_name":        page_name,
-            "page_id":          page_id,
-            "platforms":        platforms,
-            "ad_library_url":   ad_library_url,
-            "orientation":      None,       # filled by image_features.py
-            "width":            None,
-            "height":           None,
-            "dominant_colors":  None,
-            "text_density":     None,
-            "text_density_raw": None,
-            "layout_type":      None,
-            "cluster_id":       None,       # filled by clustering.py
-            "scraped_at":       datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "is_sample_data":   is_sample,
+            "brand":                    brand_display_name,
+            "ad_id":                    ad_id,
+            "ad_status":                ad_status,
+            "primary_text":             primary_text,
+            "cta_type":                 cta_type,
+            "ad_format":                media_meta["ad_format"],
+            "start_date":               _safe_date(start_ts),
+            "end_date":                 _safe_date(end_ts),
+            "landing_page_url":         landing_url,
+            "creative_url":             media_meta["creative_url"],
+            "video_url":                media_meta["video_url"],
+            "preview_image_url":        media_meta["preview_image_url"],
+            "local_media_path":         None,       # filled by image_downloader.py
+            "local_image_path":         None,       # filled by image_downloader.py
+            "local_frame_paths":        None,       # filled by image_downloader.py
+            "local_card_paths":         None,       # filled by image_downloader.py
+            "media_assets_json":        media_meta["media_assets_json"],
+            "page_name":                page_name,
+            "page_id":                  page_id,
+            "platforms":                platforms,
+            "ad_library_url":           ad_library_url,
+            "media_type":               media_meta["media_type"],
+            "media_source":             media_meta["media_source"],
+            "carousel_card_count":      media_meta["carousel_card_count"],
+            "media_download_status":    media_meta["media_download_status"],
+            "frame_count":              media_meta["frame_count"],
+            "visual_processing_status": media_meta["visual_processing_status"],
+            "orientation":              None,       # filled by image_features.py
+            "width":                    None,
+            "height":                   None,
+            "dominant_colors":          None,
+            "color_names":              None,
+            "aspect_ratio":             None,
+            "text_density":             None,
+            "text_density_raw":         None,
+            "text_density_method":      None,
+            "layout_type":              None,
+            "file_size_kb":             None,
+            "cluster_id":               None,       # filled by clustering.py
+            "pca_x":                    None,
+            "pca_y":                    None,
+            "scraped_at":               datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "is_sample_data":           is_sample,
         }
         return row
 
@@ -278,7 +437,7 @@ def parse_ad(raw: dict, brand_display_name: str, is_sample: bool = False) -> Opt
 
 # ── File-level parse ───────────────────────────────────────────────────────────
 
-def parse_brand_file(filepath: Path, is_sample: bool = False) -> list:
+def parse_brand_file(filepath: Path, is_sample: Optional[bool] = None) -> list:
     """
     Read a raw JSON file (data/raw/<brand>.json) and parse every ad in it.
     Returns a list of row dicts. Malformed records are skipped with a warning.
@@ -294,19 +453,22 @@ def parse_brand_file(filepath: Path, is_sample: bool = False) -> list:
         return []
 
     # Support both a list of ads directly, or a dict with a 'ads' key
+    file_is_sample = False if is_sample is None else bool(is_sample)
     if isinstance(data, list):
         raw_ads = data
     elif isinstance(data, dict):
         raw_ads = data.get("ads") or data.get("data") or []
         # Also read display_name if stored
         brand_display = data.get("brand_display_name", brand_display)
+        if is_sample is None and "is_sample_data" in data:
+            file_is_sample = bool(data.get("is_sample_data"))
     else:
         logger.error(f"Unexpected JSON structure in {filepath}")
         return []
 
     rows = []
     for raw in raw_ads:
-        row = parse_ad(raw, brand_display, is_sample=is_sample)
+        row = parse_ad(raw, brand_display, is_sample=file_is_sample)
         if row is not None:
             rows.append(row)
 
@@ -352,21 +514,28 @@ def build_dataframe(all_ads: list) -> pd.DataFrame:
 # ── CLI entry for manual testing ───────────────────────────────────────────────
 
 if __name__ == "__main__":
+    import argparse
     import sys
     from scraper.config import RAW_DIR, DATA_DIR
 
-    files = list(RAW_DIR.glob("*.json"))
+    ap = argparse.ArgumentParser(description="Parse raw Meta Ad Library JSON files into CSV/JSON.")
+    ap.add_argument("--real", action="store_true", help="Parse data/real/*.json into data/real_ads.csv")
+    args = ap.parse_args()
+
+    src_dir = (DATA_DIR / "real") if args.real else RAW_DIR
+    out_csv = DATA_DIR / ("real_ads.csv" if args.real else "ads.csv")
+    out_json = DATA_DIR / ("real_ads.json" if args.real else "ads.json")
+
+    files = sorted(src_dir.glob("*.json"))
     if not files:
-        logger.warning(f"No raw JSON files found in {RAW_DIR}. Run scraper.py first.")
+        logger.warning(f"No raw JSON files found in {src_dir}. Run scraper first.")
         sys.exit(0)
 
     all_rows = []
     for f in files:
-        all_rows.extend(parse_brand_file(f))
+        all_rows.extend(parse_brand_file(f, is_sample=False if args.real else None))
 
     df = build_dataframe(all_rows)
-    out_csv = DATA_DIR / "ads.csv"
-    out_json = DATA_DIR / "ads.json"
     df.to_csv(out_csv, index=False)
     df.to_json(out_json, orient="records", indent=2)
     logger.info(f"Saved {out_csv} and {out_json}")

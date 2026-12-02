@@ -157,71 +157,72 @@ def _save_raw(ads, slug, display, query):
     return outfile
 
 
-def run():
-    # Check which brands already have real verify data
-    already_have = {}
-    for query, slug, display in REQUIRED_BRANDS:
-        verify_path = RAW_DIR_VERIFY / f"{slug}_verify.json"
-        if verify_path.exists():
-            with open(verify_path, encoding="utf-8") as f:
+def run(rebuild_only: bool = False):
+    if not rebuild_only:
+        # Check which brands already have real verify data
+        already_have = {}
+        for query, slug, display in REQUIRED_BRANDS:
+            verify_path = RAW_DIR_VERIFY / f"{slug}_verify.json"
+            if verify_path.exists():
+                with open(verify_path, encoding="utf-8") as f:
+                    d = json.load(f)
+                if d.get("ad_count", 0) >= 15 and not d.get("blocked"):
+                    already_have[slug] = (verify_path, display, d["ad_count"])
+                    logger.info(f"[{display}] Reusing existing verify data ({d['ad_count']} ads)")
+
+        # Copy reused verify files into real/ dir
+        for slug, (src_path, display, count) in already_have.items():
+            import shutil
+            dst = REAL_DIR / f"{slug}.json"
+            shutil.copy(src_path, dst)
+            # Update the brand_display_name in the copy
+            with open(dst, encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("ad_count", 0) >= 15 and not d.get("blocked"):
-                already_have[slug] = (verify_path, display, d["ad_count"])
-                logger.info(f"[{display}] Reusing existing verify data ({d['ad_count']} ads)")
+            d["brand_display_name"] = display
+            d["is_sample_data"] = False
+            with open(dst, "w", encoding="utf-8") as f:
+                json.dump(d, f, indent=2, ensure_ascii=False, default=str)
+            logger.info(f"[{display}] Copied verify → real/{slug}.json")
 
-    # Copy reused verify files into real/ dir
-    for slug, (src_path, display, count) in already_have.items():
-        import shutil
-        dst = REAL_DIR / f"{slug}.json"
-        shutil.copy(src_path, dst)
-        # Update the brand_display_name in the copy
-        with open(dst, encoding="utf-8") as f:
-            d = json.load(f)
-        d["brand_display_name"] = display
-        d["is_sample_data"] = False
-        with open(dst, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=2, ensure_ascii=False, default=str)
-        logger.info(f"[{display}] Copied verify → real/{slug}.json")
+        # Brands that still need scraping
+        to_scrape = [b for b in REQUIRED_BRANDS if b[1] not in already_have]
+        logger.info(f"Need to scrape {len(to_scrape)} brands: {[b[2] for b in to_scrape]}")
 
-    # Brands that still need scraping
-    to_scrape = [b for b in REQUIRED_BRANDS if b[1] not in already_have]
-    logger.info(f"Need to scrape {len(to_scrape)} brands: {[b[2] for b in to_scrape]}")
+        if to_scrape:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                context = browser.new_context(
+                    viewport={"width": 1280, "height": 900},
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/124.0.0.0 Safari/537.36"
+                    ),
+                    locale="en-US",
+                )
+                context.route(
+                    "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,eot}",
+                    lambda route: route.abort(),
+                )
+                page = context.new_page()
 
-    if to_scrape:
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            context = browser.new_context(
-                viewport={"width": 1280, "height": 900},
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                locale="en-US",
-            )
-            context.route(
-                "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,eot}",
-                lambda route: route.abort(),
-            )
-            page = context.new_page()
-
-            for i, (query, slug, display) in enumerate(to_scrape):
-                try:
-                    ads, blocked = _scrape_brand(page, query, slug, display, MAX_ADS)
-                    if not blocked:
-                        outfile = _save_raw(ads, slug, display, query)
-                        logger.info(f"[{display}] Saved → {outfile.name}")
-                    else:
-                        # Save empty record so parser knows it was attempted
+                for i, (query, slug, display) in enumerate(to_scrape):
+                    try:
+                        ads, blocked = _scrape_brand(page, query, slug, display, MAX_ADS)
+                        if not blocked:
+                            outfile = _save_raw(ads, slug, display, query)
+                            logger.info(f"[{display}] Saved → {outfile.name}")
+                        else:
+                            # Save empty record so parser knows it was attempted
+                            _save_raw([], slug, display, query)
+                    except Exception as exc:
+                        logger.error(f"[{display}] Error: {exc}")
                         _save_raw([], slug, display, query)
-                except Exception as exc:
-                    logger.error(f"[{display}] Error: {exc}")
-                    _save_raw([], slug, display, query)
 
-                if i < len(to_scrape) - 1:
-                    time.sleep(BRAND_DELAY)
+                    if i < len(to_scrape) - 1:
+                        time.sleep(BRAND_DELAY)
 
-            browser.close()
+                browser.close()
 
     # Build master real dataset
     logger.info("Building master real dataset...")
@@ -261,4 +262,8 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rebuild-only", action="store_true", help="Rebuild data/real_ads.csv from existing data/real/*.json")
+    args = ap.parse_args()
+    run(rebuild_only=args.rebuild_only)

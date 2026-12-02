@@ -113,19 +113,24 @@ ADS_CSV_COLUMNS = [
     "end_date",
     "landing_page_url",
     "creative_url",
-    "local_image_path",
+    "video_url",                # direct video CDN URL if available
+    "preview_image_url",        # video preview thumbnail URL if available
+    "local_media_path",         # primary downloaded media path (.mp4 or .jpg)
+    "local_image_path",         # representative .jpg path (image, extracted frame, or preview)
+    "local_frame_paths",        # pipe-separated extracted video frame paths
+    "local_card_paths",         # pipe-separated downloaded card image/frame paths
+    "media_assets_json",        # JSON list of per-card/asset media URLs from snapshot
     "page_name",
     "page_id",
     "platforms",
     "ad_library_url",
     # ── Media-type fields (added for media-aware pipeline) ────────────────────
     "media_type",               # IMAGE | VIDEO | CAROUSEL | DCO | DPA | UNKNOWN
-    "media_source",             # direct_image | video_preview | card_image | card_video | none
-    "video_url",                # direct video CDN URL if available
-    "card_count",               # number of cards for CAROUSEL/DCO/DPA
-    "media_download_status",    # downloaded | preview_only | failed | no_asset
-    "frame_count",              # frames extracted for video ads
-    "visual_processing_status", # ok | preview_only | unavailable
+    "media_source",             # direct_image | video_file | video_preview | card_image | card_video | card_video_preview | card_mixed | none
+    "carousel_card_count",      # number of cards for CAROUSEL/DCO/DPA
+    "media_download_status",    # pending | downloaded | preview_only | failed | no_asset
+    "frame_count",              # frames extracted for video / video-card ads
+    "visual_processing_status", # pending | ok | preview_only | unavailable
     # ── Visual feature fields (added by image_features.py) ───────────────────
     "orientation",
     "width",
@@ -135,6 +140,7 @@ ADS_CSV_COLUMNS = [
     "aspect_ratio",
     "text_density",
     "text_density_raw",
+    "text_density_method",      # ocr | heuristic_edge_proxy | unavailable
     "layout_type",
     "file_size_kb",
     # ── Cluster fields (added by clustering.py) ───────────────────────────────
