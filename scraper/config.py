@@ -118,14 +118,30 @@ ADS_CSV_COLUMNS = [
     "page_id",
     "platforms",
     "ad_library_url",
+    # ── Media-type fields (added for media-aware pipeline) ────────────────────
+    "media_type",               # IMAGE | VIDEO | CAROUSEL | DCO | DPA | UNKNOWN
+    "media_source",             # direct_image | video_preview | card_image | card_video | none
+    "video_url",                # direct video CDN URL if available
+    "card_count",               # number of cards for CAROUSEL/DCO/DPA
+    "media_download_status",    # downloaded | preview_only | failed | no_asset
+    "frame_count",              # frames extracted for video ads
+    "visual_processing_status", # ok | preview_only | unavailable
+    # ── Visual feature fields (added by image_features.py) ───────────────────
     "orientation",
     "width",
     "height",
     "dominant_colors",
+    "color_names",
+    "aspect_ratio",
     "text_density",
     "text_density_raw",
     "layout_type",
+    "file_size_kb",
+    # ── Cluster fields (added by clustering.py) ───────────────────────────────
     "cluster_id",
+    "pca_x",
+    "pca_y",
+    # ── Metadata ─────────────────────────────────────────────────────────────
     "scraped_at",
     "is_sample_data",
 ]
