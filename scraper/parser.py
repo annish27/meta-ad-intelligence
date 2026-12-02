@@ -49,32 +49,39 @@ def _safe_date(epoch_seconds) -> Optional[str]:
 def _extract_image_url(snapshot: dict) -> Optional[str]:
     """
     Extract the best available image/thumbnail URL from the ad snapshot.
-    Priority: images list → video preview image → None.
+
+    Priority order (from real GraphQL data inspection):
+      1. snapshot.images[].original_image_url / resized_image_url
+      2. snapshot.videos[].video_preview_image_url
+      3. snapshot.cards[].original_image_url / resized_image_url
+         (covers DCO / dynamic catalogue ads whose images live in cards)
+      4. snapshot.cards[].video_preview_image_url (video cards)
+
     CDN URLs are signed and expire after a few days — download promptly.
+    Returns None if no image URL is found (e.g. some DCO ads redact media).
     """
     if not snapshot:
         return None
 
-    # IMAGE and CAROUSEL ads
-    images = snapshot.get("images") or []
-    for img in images:
+    # 1. Direct images on snapshot
+    for img in (snapshot.get("images") or []):
         url = img.get("original_image_url") or img.get("resized_image_url")
         if url:
             return _safe_str(url)
 
-    # VIDEO ads — use the video preview image
-    videos = snapshot.get("videos") or []
-    for vid in videos:
+    # 2. Video preview image
+    for vid in (snapshot.get("videos") or []):
         url = vid.get("video_preview_image_url")
         if url:
             return _safe_str(url)
 
-    # Fallback: cards (CAROUSEL)
-    cards = snapshot.get("cards") or []
-    for card in cards:
+    # 3 & 4. Cards (CAROUSEL, DCO, dynamic ads)
+    for card in (snapshot.get("cards") or []):
         url = (
             card.get("original_image_url")
             or card.get("resized_image_url")
+            or card.get("watermarked_resized_image_url")
+            or card.get("video_preview_image_url")
         )
         if url:
             return _safe_str(url)
@@ -139,10 +146,30 @@ def _extract_cta(snapshot: dict) -> Optional[str]:
 def _infer_ad_format(snapshot: dict, collation_count: int) -> str:
     """
     Infer ad format from snapshot content.
+
+    Real GraphQL data provides snapshot.display_format with values:
+      IMAGE, VIDEO, CAROUSEL, DCO (dynamic catalogue), DCO_VIDEO
+    We normalise DCO → IMAGE (or VIDEO if it has videos), since it is
+    still a creative unit — just dynamically assembled.
+
     Returns: IMAGE | VIDEO | CAROUSEL
     """
     if not snapshot:
         return "IMAGE"
+
+    display_format = (snapshot.get("display_format") or "").upper()
+    if display_format in ("VIDEO", "DCO_VIDEO"):
+        return "VIDEO"
+    if display_format == "CAROUSEL":
+        return "CAROUSEL"
+    if display_format in ("IMAGE", "DCO"):
+        # DCO ads may still contain videos in their cards
+        cards = snapshot.get("cards") or []
+        if any(c.get("video_hd_url") or c.get("video_sd_url") for c in cards):
+            return "VIDEO"
+        return "IMAGE"
+
+    # Fallback: infer from content
     if snapshot.get("videos"):
         return "VIDEO"
     cards = snapshot.get("cards") or []
@@ -153,10 +180,14 @@ def _infer_ad_format(snapshot: dict, collation_count: int) -> str:
 
 def _extract_platforms(ad: dict) -> Optional[str]:
     """
-    Extract platform list (FACEBOOK, INSTAGRAM, etc.) as a
-    pipe-separated string.
+    Extract platform list (FACEBOOK, INSTAGRAM, etc.) as a pipe-separated string.
+
+    The real GraphQL response uses 'publisher_platform' (singular).
+    We also check 'publisher_platforms' (plural) for backward compatibility
+    with mock data and any future schema variants.
     """
-    placements = ad.get("publisher_platforms") or []
+    # Real data: singular key
+    placements = ad.get("publisher_platform") or ad.get("publisher_platforms") or []
     if placements:
         return "|".join(str(p).upper() for p in placements)
     return None
@@ -310,6 +341,9 @@ def build_dataframe(all_ads: list) -> pd.DataFrame:
         if col not in df.columns:
             df[col] = None
     df = df[ADS_CSV_COLUMNS]
+
+    # Ensure is_sample_data is always a proper boolean (not null)
+    df["is_sample_data"] = df["is_sample_data"].fillna(False).astype(bool)
 
     logger.info(f"Final dataset: {len(df)} unique ads across {df['brand'].nunique()} brands.")
     return df

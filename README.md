@@ -18,60 +18,79 @@ Understanding how competing brands advertise — what creatives they run, what c
 
 ---
 
-## Features
+## Implementation Status
 
-- **Meta Ad Library scraping** — collects ads for 13 Indian health/wellness brands via the public Ad Library interface (no login required)
-- **Creative collection** — downloads ad thumbnail/image URLs to local storage
-- **Image processing** — extracts orientation, dimensions, and dominant colour palette from each creative
-- **Text density estimation** — optional OCR-based text density measurement (EasyOCR)
-- **Visual clustering** — groups ads by visual similarity using image embeddings (ResNet-18 or HOG fallback) and KMeans
-- **Cluster analysis** — per-cluster breakdowns of brand distribution, CTA types, orientation, colours, and layout
-- **Interactive dashboard** — Streamlit UI with drill-down from summary → cluster → individual ad
-- **Brand comparison** — side-by-side comparison of any two brands
-- **Cluster comparison** — side-by-side comparison of any two visual clusters
-- **Filtering and search** — filter by brand, cluster, format, CTA, orientation, status, and date
+| Feature | Status |
+|---|---|
+| Meta Ad Library scraper (Playwright, country=IN, all ad types) | ✅ Implemented |
+| GraphQL response interception + pagination via scroll | ✅ Implemented |
+| Raw JSON saved per brand to `data/raw/` | ✅ Implemented |
+| Field normalisation: ad_id, text, CTA, format, dates, platforms, URLs | ✅ Implemented |
+| Master dataset: `data/ads.csv` + `data/ads.json` | ✅ Implemented |
+| Mock/sample dataset for pipeline testing without scraping | ✅ Implemented |
+| Creative image downloading to `images/<brand>/` | 🔲 Planned (Stage 4) |
+| Visual feature extraction: orientation, dominant colours, text density | 🔲 Planned (Stage 5) |
+| Image embeddings (ResNet-18 / HOG fallback) | 🔲 Planned (Stage 6) |
+| Visual clustering (KMeans + elbow/silhouette evaluation) | 🔲 Planned (Stage 6) |
+| Cluster analysis: brand distribution, CTA, colours, layout summaries | 🔲 Planned (Stage 7) |
+| Streamlit dashboard | 🔲 Planned (Stage 8) |
+| Cluster explorer + brand explorer | 🔲 Planned (Stage 9) |
+| Brand comparison + cluster comparison | 🔲 Planned (Stage 10) |
+| Ad filtering and full-text search | 🔲 Planned (Stage 11) |
+
+---
+
+## Scraping Notes
+
+**Why no official API?** The Meta Ad Library API (`/ads_archive`) only returns political/issue ads globally, and commercial ads delivered in the EU/UK. Indian-only commercial ads — the target of this project — are not accessible through it.
+
+**What this scraper does instead:** It opens the public Ad Library website (`facebook.com/ads/library/?country=IN`) in a headless browser and intercepts the GraphQL JSON responses that the page fetches as it loads and scrolls. This is the same data any logged-out visitor sees. No login, no credentials, no CAPTCHA solving.
+
+**Verified working:** 20 real ads retrieved for Kapiva, 20 for OZiva, all with genuine ad IDs, ad copy, CTA types, start/end dates, landing URLs, and creative image URLs.
 
 ---
 
 ## Architecture
 
+> Components marked 🔲 are planned and not yet implemented.
+
 ```
 Meta Ad Library (public search, country=IN)
         ↓  Playwright headless browser intercepts GraphQL responses
-   Scraper  (scraper/scraper.py)
+   Scraper  (scraper/scraper.py)                      ✅ implemented
         ↓  data/raw/<brand>.json
-   Parser + Cleaner  (scraper/parser.py)
+   Parser + Cleaner  (scraper/parser.py)              ✅ implemented
         ↓  data/ads.csv + data/ads.json
-   Image Downloader  (analysis/image_downloader.py)
+   Image Downloader  (analysis/image_downloader.py)   🔲 planned
         ↓  images/<brand>/<ad_id>.jpg
-   Feature Extractor  (analysis/image_features.py)
+   Feature Extractor  (analysis/image_features.py)    🔲 planned
         ↓  orientation, dominant colours, text density added to dataset
-   Embedding Generator  (analysis/embeddings.py)
+   Embedding Generator  (analysis/embeddings.py)      🔲 planned
         ↓  ResNet-18 or HOG/colour-histogram vectors
-   Clustering  (analysis/clustering.py)
+   Clustering  (analysis/clustering.py)               🔲 planned
         ↓  output/clustered_ads.csv  +  elbow/silhouette plots
-   Cluster Analysis  (analysis/cluster_analysis.py)
+   Cluster Analysis  (analysis/cluster_analysis.py)   🔲 planned
         ↓  output/cluster_summary.json
-   Streamlit Dashboard  (ui/app.py)
+   Streamlit Dashboard  (ui/app.py)                   🔲 planned
 ```
 
 ---
 
 ## Tech Stack
 
-| Component | Technology |
-|---|---|
-| Scraping | Python + Playwright (headless Chromium) |
-| Data storage | pandas, CSV, JSON |
-| Image processing | Pillow, scikit-image |
-| Visual embeddings (primary) | ResNet-18 via torchvision |
-| Visual embeddings (fallback) | Colour histogram + HOG via scikit-image |
-| Text density | EasyOCR (optional) |
-| Clustering | scikit-learn KMeans |
-| Cluster count selection | Elbow method + silhouette score (kneed) |
-| Dimensionality reduction | PCA (clustering input), UMAP (2D visualisation) |
-| Dashboard | Streamlit |
-| Charts | Plotly |
+| Component | Technology | Status |
+|---|---|---|
+| Scraping | Python + Playwright (headless Chromium) | ✅ |
+| Data storage | pandas, CSV, JSON | ✅ |
+| Image processing | Pillow, scikit-image | 🔲 planned |
+| Visual embeddings (primary) | ResNet-18 via torchvision | 🔲 planned |
+| Visual embeddings (fallback) | Colour histogram + HOG via scikit-image | 🔲 planned |
+| Text density | EasyOCR (optional) | 🔲 planned |
+| Clustering | scikit-learn KMeans | 🔲 planned |
+| Cluster count selection | Elbow method + silhouette score (kneed) | 🔲 planned |
+| Dimensionality reduction | PCA (clustering), UMAP (visualisation) | 🔲 planned |
+| Dashboard | Streamlit | 🔲 planned |
+| Charts | Plotly | 🔲 planned |
 
 ---
 
