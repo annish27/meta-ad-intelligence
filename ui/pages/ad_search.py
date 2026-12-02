@@ -1,79 +1,82 @@
 """
 ui/pages/ad_search.py
 ──────────────────────
-Ad Search — filter and browse ads with an inline detail expander.
+Ad Search — filter and browse all ads by brand, ad ID, media type, ad format,
+CTA, cluster, status, start date, or keyword, with media-aware previews and
+click-through to Ad Detail.
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from utils import resolve_image, truncate
+from utils import get_media_type, render_ad_creative, safe_str_val, truncate
 
 
 def show(df: pd.DataFrame, root: Path) -> None:
     st.title("🔎 Ad Search")
-    st.markdown("Filter ads by any combination of brand, status, format, CTA, cluster, orientation, or keyword.")
+    st.markdown("Filter ads across all brands, media types, clusters, CTAs, dates, and copy.")
 
     if df.empty:
         st.warning("No data available.")
         return
 
-    # ── Sidebar Filters ───────────────────────────────────────────────────────
     with st.sidebar:
-        st.markdown("### Filters")
+        st.markdown("### Search Filters")
 
-        # Brand
-        all_brands: list[str] = []
-        if "brand" in df.columns:
-            all_brands = sorted(df["brand"].dropna().unique().tolist())
+        all_brands = sorted(df["brand"].dropna().unique().tolist()) if "brand" in df.columns else []
         selected_brands = st.multiselect("Brand", all_brands, default=[], key="filter_brand")
 
-        # Ad Status
-        status_options = ["All", "Active", "Inactive"]
-        selected_status = st.radio("Ad Status", status_options, index=0, key="filter_status")
+        ad_id_query = st.text_input("Ad ID (exact or partial)", "", key="filter_ad_id")
 
-        # Ad Format
-        all_formats: list[str] = []
-        if "ad_format" in df.columns:
-            all_formats = sorted(df["ad_format"].dropna().unique().tolist())
+        selected_status = st.radio("Ad Status", ["All", "Active", "Inactive"], index=0, key="filter_status")
+
+        all_media_types = sorted(df["media_type"].dropna().unique().tolist()) if "media_type" in df.columns else []
+        selected_media_types = st.multiselect("Media Type", all_media_types, default=[], key="filter_media_type")
+
+        all_formats = sorted(df["ad_format"].dropna().unique().tolist()) if "ad_format" in df.columns else []
         selected_formats = st.multiselect("Ad Format", all_formats, default=[], key="filter_format")
 
-        # CTA Type
-        all_ctas: list[str] = []
-        if "cta_type" in df.columns:
-            all_ctas = sorted(df["cta_type"].dropna().unique().tolist())
+        all_ctas = sorted(df["cta_type"].dropna().unique().tolist()) if "cta_type" in df.columns else []
         selected_ctas = st.multiselect("CTA Type", all_ctas, default=[], key="filter_cta")
 
-        # Cluster ID
         cluster_options: list[str] = ["Unclustered"]
         if "cluster_id" in df.columns:
             real_clusters = sorted(df.loc[df["cluster_id"] >= 0, "cluster_id"].unique().tolist())
             cluster_options = [f"Cluster {c}" for c in real_clusters] + ["Unclustered"]
         selected_clusters = st.multiselect("Cluster", cluster_options, default=[], key="filter_cluster")
 
-        # Orientation
-        all_orientations: list[str] = []
-        if "orientation" in df.columns:
-            all_orientations = sorted(df["orientation"].dropna().unique().tolist())
-        selected_orientations = st.multiselect("Orientation", all_orientations, default=[], key="filter_orient")
+        text_query = st.text_input("Keyword in Ad Copy", "", key="filter_text")
 
-        # Text search
-        text_query = st.text_input("Search text (primary_text)", "", key="filter_text")
+        date_range = None
+        if "start_date" in df.columns:
+            parsed_dates = pd.to_datetime(df["start_date"], errors="coerce").dropna()
+            if not parsed_dates.empty:
+                min_d = parsed_dates.min().date()
+                max_d = parsed_dates.max().date()
+                if min_d < max_d:
+                    date_range = st.date_input("Start Date Range", value=(min_d, max_d), min_value=min_d, max_value=max_d, key="filter_dates")
 
     # ── Apply Filters ─────────────────────────────────────────────────────────
     filtered = df.copy()
 
-    if selected_brands:
+    if selected_brands and "brand" in filtered.columns:
         filtered = filtered[filtered["brand"].isin(selected_brands)]
+
+    if ad_id_query.strip() and "ad_id" in filtered.columns:
+        aq = ad_id_query.strip().lower()
+        filtered = filtered[filtered["ad_id"].astype(str).str.lower().str.contains(aq, na=False)]
 
     if selected_status != "All" and "ad_status" in filtered.columns:
         filtered = filtered[filtered["ad_status"].astype(str).str.lower() == selected_status.lower()]
+
+    if selected_media_types and "media_type" in filtered.columns:
+        filtered = filtered[filtered["media_type"].isin(selected_media_types)]
 
     if selected_formats and "ad_format" in filtered.columns:
         filtered = filtered[filtered["ad_format"].isin(selected_formats)]
@@ -89,8 +92,7 @@ def show(df: pd.DataFrame, root: Path) -> None:
                 include_unclustered = True
             else:
                 try:
-                    cid = int(sc.replace("Cluster ", ""))
-                    wanted_ids.append(cid)
+                    wanted_ids.append(int(sc.replace("Cluster ", "")))
                 except ValueError:
                     pass
         mask = filtered["cluster_id"].isin(wanted_ids)
@@ -98,91 +100,63 @@ def show(df: pd.DataFrame, root: Path) -> None:
             mask = mask | (filtered["cluster_id"] < 0)
         filtered = filtered[mask]
 
-    if selected_orientations and "orientation" in filtered.columns:
-        filtered = filtered[filtered["orientation"].isin(selected_orientations)]
-
     if text_query.strip() and "primary_text" in filtered.columns:
         q = text_query.strip().lower()
-        filtered = filtered[
-            filtered["primary_text"].fillna("").astype(str).str.lower().str.contains(q, na=False)
-        ]
+        filtered = filtered[filtered["primary_text"].fillna("").astype(str).str.lower().str.contains(q, na=False)]
 
-    # ── Result count ─────────────────────────────────────────────────────────
+    if date_range and isinstance(date_range, (tuple, list)) and len(date_range) == 2 and "start_date" in filtered.columns:
+        sd = pd.to_datetime(filtered["start_date"], errors="coerce").dt.date
+        d_start, d_end = date_range
+        filtered = filtered[sd.isna() | ((sd >= d_start) & (sd <= d_end))]
+
     st.markdown(f"**{len(filtered):,}** ads match your filters (of {len(df):,} total)")
-
     if filtered.empty:
-        st.info("No ads match the selected filters. Adjust the filters in the sidebar.")
+        st.info("No ads match the selected filters.")
         return
 
     st.markdown("---")
 
-    # ── Ad Grid ───────────────────────────────────────────────────────────────
+    # Paginate large result sets cleanly (24 per page)
+    page_size = 24
+    total_pages = max(1, (len(filtered) + page_size - 1) // page_size)
+    page_num = st.number_input("Page", min_value=1, max_value=total_pages, value=1, step=1) if total_pages > 1 else 1
+    start_idx = (page_num - 1) * page_size
+    page_df = filtered.iloc[start_idx : start_idx + page_size]
+
     cols_per_row = 3
-    rows = [filtered.iloc[i : i + cols_per_row] for i in range(0, len(filtered), cols_per_row)]
-
-    for row in rows:
+    for start in range(0, len(page_df), cols_per_row):
+        chunk = page_df.iloc[start : start + cols_per_row]
         cols = st.columns(cols_per_row)
-        for col_idx, (_, ad) in enumerate(row.iterrows()):
+        for col_idx, (_, ad) in enumerate(chunk.iterrows()):
             with cols[col_idx]:
-                # Image or placeholder
-                img_path = resolve_image(root, ad.get("local_image_path"))
-                if img_path:
-                    st.image(str(img_path), use_container_width=True)
-                else:
-                    st.markdown(
-                        '<div style="background:#e8e8e8;height:120px;'
-                        'display:flex;align-items:center;justify-content:center;'
-                        'border-radius:6px;color:#aaa;font-size:12px;'
-                        'border:1px solid #ccc;">No Image</div>',
-                        unsafe_allow_html=True,
-                    )
-                    st.markdown("")  # spacing
+                render_ad_creative(ad, root)
 
-                brand = ad.get("brand", "—")
-                fmt = ad.get("ad_format", "—")
-                cta = ad.get("cta_type", "—")
-                text = truncate(str(ad.get("primary_text", "")), 120)
+                brand = safe_str_val(ad.get("brand"))
+                mtype = get_media_type(ad)
+                cta = safe_str_val(ad.get("cta_type"))
+                status = safe_str_val(ad.get("ad_status"))
+                cid = int(ad.get("cluster_id", -1)) if pd.notna(ad.get("cluster_id")) else -1
+                cid_str = f"Cluster {cid}" if cid >= 0 else "Unclustered"
+                text = truncate(ad.get("primary_text"), 110)
+                lib_url = safe_str_val(ad.get("ad_library_url"), "")
 
                 st.markdown(
-                    f'<span style="background:#e3f2fd;border-radius:4px;'
-                    f'padding:2px 6px;font-size:12px;font-weight:600;">{brand}</span> '
-                    f'<span style="background:#f3e5f5;border-radius:4px;'
-                    f'padding:2px 6px;font-size:12px;">{fmt}</span>',
+                    f'<span style="background:#e3f2fd;border-radius:4px;padding:2px 6px;font-size:12px;font-weight:600;">{brand}</span> '
+                    f'<span style="background:#f3e5f5;border-radius:4px;padding:2px 6px;font-size:12px;">{mtype}</span> '
+                    f'<span style="background:#e8f5e9;border-radius:4px;padding:2px 6px;font-size:12px;">{status}</span>',
                     unsafe_allow_html=True,
                 )
-                st.markdown(f"*{cta}*")
+                st.markdown(f"*{cta}* · `{cid_str}`")
                 if text:
                     st.caption(text)
 
-                # Detail expander
-                with st.expander("Details"):
-                    ad_id = ad.get("ad_id", "—")
-                    status = ad.get("ad_status", "—")
-                    start = ad.get("start_date", "—")
-                    end = ad.get("end_date", "—")
-                    cluster = ad.get("cluster_id", "—")
-                    orientation = ad.get("orientation", "—")
-                    lib_url = ad.get("ad_library_url", "")
-                    page_name = ad.get("page_name", "—")
-                    platforms = ad.get("platforms", "—")
-
-                    st.markdown(f"**Ad ID:** `{ad_id}`")
-                    st.markdown(f"**Status:** {status}")
-                    st.markdown(f"**Brand:** {brand}")
-                    st.markdown(f"**Format:** {fmt}")
-                    st.markdown(f"**CTA:** {cta}")
-                    st.markdown(f"**Orientation:** {orientation}")
-                    cid_display = f"Cluster {cluster}" if str(cluster) not in ["-1", "nan", ""] else "Unclustered"
-                    st.markdown(f"**Cluster:** {cid_display}")
-                    st.markdown(f"**Start Date:** {start}")
-                    st.markdown(f"**End Date:** {end}")
-                    st.markdown(f"**Page Name:** {page_name}")
-                    st.markdown(f"**Platforms:** {platforms}")
-                    full_text = ad.get("primary_text", "")
-                    if full_text and str(full_text) != "nan":
-                        st.markdown("**Primary Text:**")
-                        st.text(str(full_text))
-                    if lib_url and isinstance(lib_url, str) and lib_url.startswith("http"):
-                        st.markdown(f"[🔗 View in Meta Ad Library]({lib_url})")
+                b1, b2 = st.columns(2)
+                if b1.button("Inspect Ad →", key=f"search_ad_{ad.get('ad_id')}"):
+                    st.session_state["selected_ad_id"] = str(ad.get("ad_id"))
+                    st.session_state["previous_page"] = "🔎 Ad Search"
+                    st.session_state["nav_override"] = "📄 Ad Detail"
+                    st.rerun()
+                if lib_url.startswith("http"):
+                    b2.markdown(f"[Ad Library ↗]({lib_url})")
 
                 st.markdown("---")

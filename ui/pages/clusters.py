@@ -1,88 +1,92 @@
 """
 ui/pages/clusters.py
 ─────────────────────
-Cluster Explorer — grid of cluster cards + detail drill-down.
+Cluster Explorer — grid of cluster cards + drill-down into Cluster Detail.
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 import streamlit as st
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from utils import colour_swatches_html, resolve_image
+from utils import colour_swatches_html, resolve_image, truncate
 
 
-def show(df: pd.DataFrame, root: Path, cluster_summary: dict) -> None:
-    # If a cluster was selected, show its detail page instead
+def show(
+    df: pd.DataFrame,
+    root: Path,
+    cluster_summary: dict,
+    clustering_meta: Optional[dict] = None,
+) -> None:
     if "selected_cluster" in st.session_state:
         from pages import cluster_detail
-        cluster_detail.show(df, root, cluster_summary, st.session_state["selected_cluster"])
+        cluster_detail.show(df, root, cluster_summary, int(st.session_state["selected_cluster"]))
         return
 
     st.title("🔍 Cluster Explorer")
-    st.markdown("Browse all ad clusters identified by the analysis pipeline.")
+    st.markdown("Explore visual creative clusters discovered via ResNet-18 embeddings + PCA + KMeans.")
+
+    meta = clustering_meta or {}
+    unclustered_n = int((df["cluster_id"] < 0).sum()) if "cluster_id" in df.columns else 0
+    k_sel = cluster_summary.get("k_selected") or meta.get("k_selected")
+    sil_sel = cluster_summary.get("selected_k_silhouette") or meta.get("selected_k_silhouette")
+    tier = cluster_summary.get("embedding_tier") or meta.get("embedding_tier", "unknown")
+
+    if k_sel:
+        st.info(
+            f"**{k_sel} clusters** · Embedding tier: `{tier}` · "
+            f"Silhouette at k={k_sel}: `{sil_sel}` · "
+            f"Unclustered (unavailable media): **{unclustered_n}** ads"
+        )
 
     clusters = cluster_summary.get("clusters", [])
-
     if not clusters:
-        # Fall back to computing from the dataframe itself
-        st.info(
-            "No cluster summary found. Showing clusters derived from data."
-        )
         if "cluster_id" not in df.columns:
             st.warning("No cluster_id column found in the data.")
             return
         clusters_in_df = sorted(df.loc[df["cluster_id"] >= 0, "cluster_id"].unique())
         clusters = [{"cluster_id": int(c)} for c in clusters_in_df]
 
-    total_clustered = cluster_summary.get("total_clustered_ads", 0) or len(
-        df[df["cluster_id"] >= 0] if "cluster_id" in df.columns else df
+    if not clusters:
+        st.warning("No clusters found. Run `python analysis/clustering.py` first.")
+        return
+
+    total_clustered = cluster_summary.get("total_clustered_ads", 0) or int(
+        (df["cluster_id"] >= 0).sum() if "cluster_id" in df.columns else len(df)
     )
 
-    # Build lookup: representative_ad_ids → local_image_path
-    # We'll resolve images by joining on ad_id
-    ad_id_to_path: dict[str, str] = {}
-    if "ad_id" in df.columns and "local_image_path" in df.columns:
-        for _, row in df[["ad_id", "local_image_path"]].dropna().iterrows():
-            ad_id_to_path[str(row["ad_id"])] = str(row["local_image_path"])
+    ad_id_to_row: dict[str, dict] = {}
+    if "ad_id" in df.columns:
+        for _, row in df.iterrows():
+            ad_id_to_row[str(row["ad_id"])] = row.to_dict()
 
-    # Render cards in rows of 3
     cols_per_row = 3
     for row_start in range(0, len(clusters), cols_per_row):
         row_clusters = clusters[row_start : row_start + cols_per_row]
         cols = st.columns(cols_per_row)
 
         for col_idx, cluster_meta in enumerate(row_clusters):
-            cid = cluster_meta.get("cluster_id", row_start + col_idx)
-            size = cluster_meta.get("size", 0)
-            if not size and "cluster_id" in df.columns:
-                size = int((df["cluster_id"] == cid).sum())
-            pct = cluster_meta.get("pct_of_clustered", 0)
-            if not pct and total_clustered > 0:
-                pct = size / total_clustered * 100
+            cid = int(cluster_meta.get("cluster_id", row_start + col_idx))
+            cdf = df[df["cluster_id"] == cid] if "cluster_id" in df.columns else pd.DataFrame()
+            size = int(cluster_meta.get("size") or len(cdf))
+            pct = float(cluster_meta.get("pct_of_clustered") or (size / total_clustered * 100 if total_clustered else 0))
 
             brand_dist = cluster_meta.get("brand_distribution", {}).get("data", {})
-            top_brands = list(brand_dist.keys())[:3] if brand_dist else []
-            n_brands = len(brand_dist) if brand_dist else (
-                df.loc[df["cluster_id"] == cid, "brand"].nunique()
-                if "cluster_id" in df.columns and "brand" in df.columns
-                else 0
-            )
+            top_brands = list(brand_dist.keys())[:3]
+            n_brands = len(brand_dist) or (cdf["brand"].nunique() if "brand" in cdf.columns else 0)
 
-            # Dominant colours
+            media_dist = cluster_meta.get("media_type_distribution", {}).get("data", {})
+            top_media = ", ".join(f"{k} ({v:.0f}%)" for k, v in list(media_dist.items())[:2])
+
             color_entries = cluster_meta.get("dominant_colors", {}).get("data", [])
-            hex_list: list[str] = []
-            if isinstance(color_entries, list):
-                hex_list = [
-                    e["hex"] for e in color_entries if isinstance(e, dict) and "hex" in e
-                ]
-
-            # Representative ad thumbnails (up to 4)
-            rep_ids = cluster_meta.get("representative_ad_ids", [])[:4]
+            hex_list = [e["hex"] for e in color_entries if isinstance(e, dict) and "hex" in e]
+            desc = cluster_meta.get("description", "")
+            rep_ids = [str(x) for x in cluster_meta.get("representative_ad_ids", [])][:4]
 
             with cols[col_idx]:
                 st.markdown(
@@ -91,34 +95,31 @@ def show(df: pd.DataFrame, root: Path, cluster_summary: dict) -> None:
                     margin-bottom:8px;background:#fafafa;">
                     <h4 style="margin:0 0 4px 0;">Cluster {cid}</h4>
                     <p style="margin:0;color:#555;font-size:13px;">
-                        {size} ads &nbsp;·&nbsp; {n_brands} brands &nbsp;·&nbsp; {pct:.1f}%
+                        <strong>{size} ads</strong> &nbsp;·&nbsp; {n_brands} brands &nbsp;·&nbsp; {pct:.1f}%
                     </p>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-
                 if top_brands:
                     st.markdown("**Top brands:** " + " · ".join(top_brands))
-
+                if top_media:
+                    st.caption(f"Media mix: {top_media}")
+                if desc:
+                    st.caption(truncate(desc, 150))
                 if hex_list:
                     st.markdown(colour_swatches_html(hex_list), unsafe_allow_html=True)
 
-                # Thumbnails
                 if rep_ids:
-                    thumb_paths = []
-                    for rid in rep_ids:
-                        path_str = ad_id_to_path.get(str(rid))
-                        p = resolve_image(root, path_str)
+                    thumb_cols = st.columns(min(len(rep_ids), 4))
+                    for ti, rid in enumerate(rep_ids[:4]):
+                        rdict = ad_id_to_row.get(rid, {})
+                        p = resolve_image(root, rdict.get("local_image_path"))
                         if p:
-                            thumb_paths.append(p)
+                            mtype = str(rdict.get("media_type") or "")
+                            thumb_cols[ti].image(str(p), caption=mtype[:6], use_container_width=True)
 
-                    if thumb_paths:
-                        thumb_cols = st.columns(min(len(thumb_paths), 4))
-                        for ti, tp in enumerate(thumb_paths[:4]):
-                            thumb_cols[ti].image(str(tp), use_container_width=True)
-
-                if st.button(f"View Details →", key=f"cluster_btn_{cid}"):
+                if st.button("View Cluster Details →", key=f"cluster_btn_{cid}"):
                     st.session_state["selected_cluster"] = cid
                     st.rerun()
 
