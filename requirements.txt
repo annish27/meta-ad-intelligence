@@ -1,0 +1,45 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Meta Ad Intelligence — Full Requirements
+# Python 3.10+
+# ─────────────────────────────────────────────────────────────────────────────
+# Install:  pip install -r requirements.txt
+# After install, also run: playwright install chromium
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Scraping ──────────────────────────────────────────────────────────────────
+playwright>=1.44.0
+requests>=2.31.0
+python-dotenv>=1.0.0
+
+# ── Data handling ─────────────────────────────────────────────────────────────
+pandas>=2.1.0
+numpy>=1.26.0
+
+# ── Image processing ──────────────────────────────────────────────────────────
+Pillow>=10.0.0
+scikit-image>=0.22.0        # HOG fallback embeddings + image utilities
+
+# ── Visual embeddings (Tier 1 — recommended) ──────────────────────────────────
+# CPU-only PyTorch is sufficient. Install the CPU build to save disk space:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1.0
+torchvision>=0.16.0
+
+# ── Text density via OCR (optional — pipeline continues without it) ────────────
+easyocr>=1.7.0
+
+# ── Clustering and analysis ───────────────────────────────────────────────────
+scikit-learn>=1.4.0
+kneed>=1.2.0                # programmatic elbow detection
+
+# ── Dimensionality reduction ──────────────────────────────────────────────────
+# UMAP is used only for 2D visualisation. PCA fallback is always available.
+umap-learn>=0.5.0
+
+# ── Interactive UI ────────────────────────────────────────────────────────────
+streamlit>=1.32.0
+plotly>=5.20.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+tqdm>=4.66.0
+loguru>=0.7.0

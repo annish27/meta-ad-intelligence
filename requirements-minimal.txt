@@ -1,0 +1,36 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Meta Ad Intelligence — Minimal Requirements (no PyTorch, no EasyOCR, no UMAP)
+# Python 3.10+
+# ─────────────────────────────────────────────────────────────────────────────
+# Use this if you cannot install PyTorch or want a faster initial setup.
+# The pipeline will use the HOG/colour-histogram fallback for embeddings,
+# and text density will be set to null (OCR unavailable).
+# ─────────────────────────────────────────────────────────────────────────────
+# Install:  pip install -r requirements-minimal.txt
+# After install, also run: playwright install chromium
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Scraping ──────────────────────────────────────────────────────────────────
+playwright>=1.44.0
+requests>=2.31.0
+python-dotenv>=1.0.0
+
+# ── Data handling ─────────────────────────────────────────────────────────────
+pandas>=2.1.0
+numpy>=1.26.0
+
+# ── Image processing ──────────────────────────────────────────────────────────
+Pillow>=10.0.0
+scikit-image>=0.22.0        # provides HOG embeddings and colour histograms
+
+# ── Clustering and analysis ───────────────────────────────────────────────────
+scikit-learn>=1.4.0
+kneed>=1.2.0
+
+# ── Interactive UI ────────────────────────────────────────────────────────────
+streamlit>=1.32.0
+plotly>=5.20.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+tqdm>=4.66.0
+loguru>=0.7.0
